@@ -27,7 +27,7 @@ Default: a local Docker engine with linux/amd64 support on Linux or macOS.
 Native mode needs Linux x86-64, curl, unzip, Python 3, Git and standard tools.
 An Internet connection is required to download the project's actual dependencies.
 Exports all resolvable project dependencies and builds debug/release APKs,
-a release bundle, instrumentation APKs, unit tests and lint offline.
+a release bundle, enabled instrumentation APKs, unit tests and lint offline.
 Release signing is disabled only in the isolated export builds.
 No installed SDK, Gradle, JDK or personal Gradle/Maven cache is required.
 The exact compileSdk (including minor API levels) is installed from the
@@ -246,6 +246,14 @@ gradle.beforeProject { project ->
             }
         } as org.gradle.api.Action)
     }
+    // List exact registered paths instead of parsing the human-readable task report.
+    project.tasks.register('listExportTasks') {
+        doLast {
+            project.tasks.names.sort().each { name ->
+                logger.lifecycle("EXPORT_TASK ${project.path == ':' ? '' : project.path}:${name}")
+            }
+        }
+    }
     // Resolve external artifacts, not just dependency graphs. Project outputs are
     // built by the normal assemble/test/lint tasks rather than by this resolver.
     project.tasks.register('resolveExportDependencies') {
@@ -297,17 +305,40 @@ build() {
         --init-script "$root/export.init.gradle" "$@"
 }
 
-# Explicit task coverage for Middor's debug and release variants. Instrumentation
-# APKs are assembled, not executed, because the exporter does not need a device.
+# Keep the essential Middor checks mandatory, but discover variant-specific tasks.
+# AGP does not necessarily register unit or instrumentation tests for every build type.
 export_tasks() {
-    local task_log=$1
-    local task
-    for task in spotlessApply checkFormatting; do
-        if grep -Eq "^$task([[:space:]]|$)" "$task_log"; then printf '%s\n' "$task"; fi
+    local task_log=$1 task available
+    available=$(sed -n 's/^EXPORT_TASK \(:[^[:space:]]*\)$/\1/p' "$task_log" | LC_ALL=C sort -u)
+    [[ -n "$available" ]] || { say 'No registered Gradle tasks discovered'; return 1; }
+    for task in :app:assembleDebug :app:assembleRelease :app:bundleRelease :app:testDebugUnitTest :app:lint; do
+        if ! grep -Fxq "$task" <<< "$available"; then
+            say "Required export task is not registered: $task"
+            return 1
+        fi
     done
-    printf '%s\n' :app:assembleDebug :app:assembleRelease :app:bundleRelease \
-        :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:testReleaseUnitTest \
-        lint :app:lintRelease
+    for task in :spotlessApply :checkFormatting; do
+        if grep -Fxq "$task" <<< "$available"; then printf '%s\n' "$task"; fi
+    done
+    printf '%s\n' :app:assembleDebug :app:assembleRelease :app:bundleRelease
+    while IFS= read -r task; do
+        case "$task" in
+            :app:assemble*AndroidTest) printf '%s\n' "$task" ;;
+        esac
+    done <<< "$available"
+    while IFS= read -r task; do
+        case "$task" in
+            :app:test*UnitTest) printf '%s\n' "$task" ;;
+        esac
+    done <<< "$available"
+    printf '%s\n' :app:lint
+    for task in :app:lintDebug :app:lintRelease; do
+        if grep -Fxq "$task" <<< "$available"; then printf '%s\n' "$task"; fi
+    done
+    for task in :app:assembleDebugAndroidTest :app:testReleaseUnitTest :app:lintRelease; do
+        if ! grep -Fxq "$task" <<< "$available"; then say "Skipping unavailable optional task: $task"; fi
+    done
+    return 0
 }
 
 archive() {
@@ -365,8 +396,8 @@ warm_worker() {
     # Run the complete build matrix to download task-specific tools and runtime SDK JARs.
     # Also resolve configurations not otherwise reached by these tasks.
     say 'Resolving and running the Middor build online...'
-    if build "$root" "$jobs" tasks --all 2>&1 | tee "$out/gradle-tasks.log"; then
-        export_tasks "$out/gradle-tasks.log" > "$out/tasks.txt"
+    if build "$root" "$jobs" listExportTasks 2>&1 | tee "$out/gradle-tasks.log"; then
+        export_tasks "$out/gradle-tasks.log" > "$out/tasks.txt" || die 'Cannot select export tasks. See gradle-tasks.log'
     else
         die 'Gradle task discovery failed. See gradle-tasks.log'
     fi

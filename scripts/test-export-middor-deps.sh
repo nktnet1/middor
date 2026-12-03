@@ -86,26 +86,62 @@ invocation=$(cd "$work/invocation" && pwd -P)
     if (export_output_path "$project" dangling); then die 'Accepted a dangling output symlink'; fi
 )
 
+# AGP may register release packaging tasks without a release unit-test task.
 cat > "$work/gradle-tasks.log" <<'TASKS'
-spotlessApply - Applies formatting
-checkFormatting - Checks formatting
+> Task :listExportTasks
+EXPORT_TASK :spotlessApply
+EXPORT_TASK :checkFormatting
+> Task :app:listExportTasks
+EXPORT_TASK :app:assembleDebug
+EXPORT_TASK :app:assembleRelease
+EXPORT_TASK :app:bundleRelease
+EXPORT_TASK :app:assembleDebugAndroidTest
+EXPORT_TASK :app:testDebugUnitTest
+EXPORT_TASK :app:lint
+EXPORT_TASK :app:lintDebug
+EXPORT_TASK :app:lintRelease
+EXPORT_TASK :app:lintAnalyzeRelease
+EXPORT_TASK :other:testReleaseUnitTest
+EXPORT_TASK :app:testReleaseUnitTestCoverage
 TASKS
 cat > "$work/expected-tasks" <<'TASKS'
-spotlessApply
-checkFormatting
+:spotlessApply
+:checkFormatting
 :app:assembleDebug
 :app:assembleRelease
 :app:bundleRelease
 :app:assembleDebugAndroidTest
 :app:testDebugUnitTest
-:app:testReleaseUnitTest
-lint
+:app:lint
+:app:lintDebug
 :app:lintRelease
 TASKS
-export_tasks "$work/gradle-tasks.log" > "$work/actual-tasks"
+export_tasks "$work/gradle-tasks.log" > "$work/actual-tasks" 2> "$work/task-selection.log"
 diff -u "$work/expected-tasks" "$work/actual-tasks"
-: > "$work/gradle-tasks.log"
+grep -Fxq 'Skipping unavailable optional task: :app:testReleaseUnitTest' "$work/task-selection.log"
+
+# Include release tests when present, but never duplicate them or match a prefix.
+printf '%s\n' 'EXPORT_TASK :app:testReleaseUnitTest' 'EXPORT_TASK :app:testReleaseUnitTest' >> "$work/gradle-tasks.log"
 export_tasks "$work/gradle-tasks.log" > "$work/actual-tasks"
-tail -n +3 "$work/expected-tasks" > "$work/expected-without-formatting"
-diff -u "$work/expected-without-formatting" "$work/actual-tasks"
+sed '/^:app:testDebugUnitTest$/a\
+:app:testReleaseUnitTest
+' "$work/expected-tasks" > "$work/expected-with-release-test"
+diff -u "$work/expected-with-release-test" "$work/actual-tasks"
+
+# No formatting, instrumentation or variant lint tasks is a valid configuration.
+sed -e '/^EXPORT_TASK :spotlessApply$/d' -e '/^EXPORT_TASK :checkFormatting$/d' \
+    -e '/^EXPORT_TASK :app:assembleDebugAndroidTest$/d' -e '/^EXPORT_TASK :app:lintDebug$/d' \
+    -e '/^EXPORT_TASK :app:lintRelease$/d' "$work/gradle-tasks.log" > "$work/minimal-tasks.log"
+export_tasks "$work/minimal-tasks.log" > "$work/actual-tasks"
+sed -e '/^:spotlessApply$/d' -e '/^:checkFormatting$/d' -e '/^:app:assembleDebugAndroidTest$/d' \
+    -e '/^:app:lintDebug$/d' -e '/^:app:lintRelease$/d' "$work/expected-with-release-test" > "$work/expected-minimal"
+diff -u "$work/expected-minimal" "$work/actual-tasks"
+
+# A missing essential check or failed discovery must not produce a partial task list.
+sed '/^EXPORT_TASK :app:testDebugUnitTest$/d' "$work/gradle-tasks.log" > "$work/missing-required.log"
+if export_tasks "$work/missing-required.log" > "$work/actual-tasks"; then die 'Accepted missing debug unit tests'; fi
+[[ ! -s "$work/actual-tasks" ]]
+: > "$work/gradle-tasks.log"
+if export_tasks "$work/gradle-tasks.log" > "$work/actual-tasks"; then die 'Accepted empty task discovery'; fi
+[[ ! -s "$work/actual-tasks" ]]
 printf '%s\n' 'Exporter regression checks passed'
