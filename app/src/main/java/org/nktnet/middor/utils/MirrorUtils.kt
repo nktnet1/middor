@@ -74,16 +74,18 @@ object MirrorUtils {
         flip: Boolean,
         rotate: Boolean
     ) {
-        val fit = fitScale(view.width, view.height, capture.width, capture.height)
-        val left = (view.width - capture.width * fit) / 2f
-        val top = (view.height - capture.height * fit) / 2f
+        // The default preview uses TextureView's full-view scaling. Cropping uses capture pixels.
+        val imageSize = if (crop == Insets.NONE) view else capture
+        val fit = fitScale(view.width, view.height, imageSize.width, imageSize.height)
+        val left = (view.width - imageSize.width * fit) / 2f
+        val top = (view.height - imageSize.height * fit) / 2f
         texture.isOpaque = left <= 0f && top <= 0f
         texture.clipBounds = Rect().also {
             RectF(left, top, view.width - left, view.height - top).roundOut(it)
         }
         texture.setTransform(imageTransform(
             view.width, view.height, crop.top, crop.bottom, crop.left, crop.right,
-            flip, rotate, capture.width, capture.height
+            flip, rotate, imageSize.width, imageSize.height
         ))
     }
 

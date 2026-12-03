@@ -139,10 +139,27 @@ class MirrorInputServiceTest {
     }
 
     @Test
-    fun letterboxConsumesTouchesWithoutReplayingThemIntoTheApp() {
+    fun defaultPreviewReplaysTapsAcrossTheFullOverlay() {
         setScreenSize(640, 320)
         MirrorUtils.updatePreview(
             texture, Size(320, 470), screenSize, Insets.NONE, flip = true, rotate = false
+        )
+        tap(80f, 94f)
+        idle()
+        assertEquals(1, shadowOf(service).gesturesDispatched.size)
+        val replay = acknowledgeReplay()
+        val bounds = RectF()
+        replay.description().getStroke(0).path.computeBounds(bounds, true)
+        assertEquals(480f, bounds.left, 0.01f)
+        assertEquals(64f, bounds.top, 0.01f)
+        finish(replay)
+    }
+
+    @Test
+    fun barsAroundACroppedPreviewConsumeTouchesWithoutReplay() {
+        setScreenSize(640, 320)
+        MirrorUtils.updatePreview(
+            texture, Size(320, 470), screenSize, Insets.of(0, 40, 0, 40), flip = true, rotate = false
         )
         tap(80f, 120f)
         idle()
@@ -154,8 +171,8 @@ class MirrorInputServiceTest {
         val replay = acknowledgeReplay()
         val bounds = RectF()
         replay.description().getStroke(0).path.computeBounds(bounds, true)
-        assertEquals(480f, bounds.left, 0.01f)
-        assertEquals(80f, bounds.top, 0.01f)
+        assertEquals(440f, bounds.left, 0.01f)
+        assertEquals(100f, bounds.top, 0.01f)
         finish(replay)
     }
 
