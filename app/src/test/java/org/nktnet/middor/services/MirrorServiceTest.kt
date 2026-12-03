@@ -2,7 +2,9 @@ package org.nktnet.middor.services
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Matrix
 import android.graphics.Point
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -13,6 +15,7 @@ import android.os.Looper
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import android.view.WindowManager
 import android.widget.ImageButton
 import org.junit.After
@@ -51,7 +54,7 @@ class MirrorServiceTest {
     private lateinit var service: MirrorService
     private lateinit var windows: ShadowWindowManagerImpl
     private lateinit var manager: ProjectionManagerShadow
-    private val textures = mutableListOf<SurfaceTexture>()
+    private val textures = mutableSetOf<SurfaceTexture>()
     private var previousTouchControls = false
     private var previousRemoveSystemBars = false
 
@@ -80,46 +83,53 @@ class MirrorServiceTest {
     @Test
     fun portraitLockedOverlayFollowsCapturedAppRotationWithoutAnotherProjection() {
         val projection = start()
-        val listener = listener()
-        val texture = texture()
-        listener.onSurfaceTextureAvailable(texture, 400, 800)
+        val original = available(400, 800)
         val display = projection.displays.single()
         val firstSurface = display.surface
 
         projection.resize(800, 400)
-        assertOutput(display, texture, 800, 400)
+        assertOutput(display, 800, 400)
+        assertNotSame(original, textureView().surfaceTexture)
         assertFalse(firstSurface.isValid)
+        assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
+        // Equal 100 px source distances start out as 50 px by 200 px in the view.
+        val points = floatArrayOf(200f, 400f, 250f, 400f, 200f, 600f)
+        textureView().getTransform(Matrix()).mapPoints(points)
+        assertEquals(50f, kotlin.math.abs(points[2] - points[0]), 0.01f)
+        assertEquals(50f, kotlin.math.abs(points[5] - points[1]), 0.01f)
         // A portrait-locked overlay does not have to rotate with the captured app.
-        layout(listener, texture, 400, 800)
-        assertOutput(display, texture, 800, 400)
+        layout(400, 800)
+        assertOutput(display, 800, 400)
         projection.resize(400, 800)
-        assertOutput(display, texture, 400, 800)
+        assertOutput(display, 400, 800)
+        assertEquals(Rect(0, 0, 400, 800), textureView().clipBounds)
         projection.resize(800, 400)
-        assertOutput(display, texture, 800, 400)
+        assertOutput(display, 800, 400)
+        assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
         assertEquals(1, manager.projections.size)
         assertEquals(1, projection.displays.size)
         assertFalse(shadowOf(service).isStoppedBySelf)
     }
 
     @Test
-    fun rotationInEitherCallbackOrderKeepsTheCaptureBufferAndRebindsTheSurface() {
+    fun rotationInEitherCallbackOrderUpdatesTheCaptureAndOnlyRebindsOnCaptureResize() {
         val projection = start()
-        val listener = listener()
-        val texture = texture()
         projection.resize(800, 400)
-        listener.onSurfaceTextureAvailable(texture, 800, 400)
+        available(800, 400)
         val display = projection.displays.single()
-        assertOutput(display, texture, 800, 400)
+        assertOutput(display, 800, 400)
         projection.resize(400, 800)
         val beforeLayout = display.surface
-        layout(listener, texture, 380, 760)
-        assertNotSame(beforeLayout, display.surface)
-        assertFalse(beforeLayout.isValid)
-        assertOutput(display, texture, 400, 800)
-        layout(listener, texture, 780, 360)
-        assertOutput(display, texture, 400, 800)
+        layout(380, 760)
+        assertSame(beforeLayout, display.surface)
+        assertOutput(display, 400, 800)
+        layout(780, 360)
+        assertOutput(display, 400, 800)
+        assertEquals(Rect(300, 0, 480, 360), textureView().clipBounds)
         projection.resize(800, 400)
-        assertOutput(display, texture, 800, 400)
+        assertOutput(display, 800, 400)
+        assertEquals(Rect(30, 0, 750, 360), textureView().clipBounds)
+        assertFalse(beforeLayout.isValid)
         assertEquals(1, projection.displays.size)
     }
 
@@ -127,8 +137,7 @@ class MirrorServiceTest {
     fun destroyedTextureIsReplacedWithoutReusingTheCaptureToken() {
         val projection = start()
         val listener = listener()
-        val original = texture()
-        listener.onSurfaceTextureAvailable(original, 400, 800)
+        val original = available(400, 800)
         val display = projection.displays.single()
         val oldSurface = display.surface
         assertTrue(listener.onSurfaceTextureDestroyed(original))
@@ -136,11 +145,11 @@ class MirrorServiceTest {
         assertFalse(oldSurface.isValid)
 
         projection.resize(800, 400)
-        val replacement = texture()
-        listener.onSurfaceTextureAvailable(replacement, 400, 800)
-        assertOutput(display, replacement, 800, 400)
+        available(400, 800)
+        assertOutput(display, 800, 400)
+        assertNotSame(oldSurface, display.surface)
         assertTrue(listener.onSurfaceTextureDestroyed(original))
-        assertOutput(display, replacement, 800, 400)
+        assertOutput(display, 800, 400)
         assertEquals(1, manager.projections.size)
         assertEquals(1, projection.displays.size)
     }
@@ -149,8 +158,7 @@ class MirrorServiceTest {
     fun stopActionReleasesTheDisplayAndIgnoresLateCallbacks() {
         val projection = start()
         val listener = listener()
-        val texture = texture()
-        listener.onSurfaceTextureAvailable(texture, 400, 800)
+        available(400, 800)
         val display = projection.displays.single()
         val displayId = display.display.displayId
         val surface = display.surface
@@ -168,18 +176,16 @@ class MirrorServiceTest {
     @Test
     fun staleProjectionStopDoesNotStopAReplacementSession() {
         val first = start()
-        listener().onSurfaceTextureAvailable(texture(), 400, 800)
+        available(400, 800)
         val previousSurface = first.displays.single().surface
         val second = start()
         assertEquals(1, first.stopCount)
         assertFalse(previousSurface.isValid)
-        val listener = listener()
-        val texture = texture()
-        listener.onSurfaceTextureAvailable(texture, 800, 400)
+        available(800, 400)
         // stop() posts its callback to the main handler. It must not stop the new session.
         idle()
         assertFalse(shadowOf(service).isStoppedBySelf)
-        assertOutput(second.displays.single(), texture, 800, 400)
+        assertOutput(second.displays.single(), 800, 400)
         second.notifyStop()
         idle()
         assertTrue(shadowOf(service).isStoppedBySelf)
@@ -196,9 +202,9 @@ class MirrorServiceTest {
     @Test
     fun closeButtonStillStopsTheServiceAfterRotation() {
         val projection = start()
-        val listener = listener()
-        listener.onSurfaceTextureAvailable(texture(), 400, 800)
+        available(400, 800)
         projection.resize(800, 400)
+        assertOutput(projection.displays.single(), 800, 400)
         val overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
         val button = (0 until overlay.childCount).map(overlay::getChildAt)
             .filterIsInstance<ImageButton>().single()
@@ -221,24 +227,39 @@ class MirrorServiceTest {
         putExtra(MirrorService.EXTRA_RESULT_INTENT, Intent())
     }
 
-    private fun listener(): TextureView.SurfaceTextureListener {
-        val overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
-        return (0 until overlay.childCount).map(overlay::getChildAt)
-            .filterIsInstance<TextureView>().single().surfaceTextureListener!!
+    private fun listener() = textureView().surfaceTextureListener!!
+
+    private fun overlay() = windows.views.filterIsInstance<MirrorOverlayView>().single()
+
+    private fun textureView() = overlay().getChildAt(0) as TextureView
+
+    private fun texture() = SurfaceTexture(false).also { textures.add(it) }
+
+    private fun available(w: Int, h: Int) = texture().also {
+        layout(w, h)
+        textureView().setSurfaceTexture(it)
+        listener().onSurfaceTextureAvailable(it, w, h)
     }
 
-    private fun texture() = SurfaceTexture(0).also { textures.add(it) }
-
-    private fun layout(listener: TextureView.SurfaceTextureListener, texture: SurfaceTexture,
-                       width: Int, height: Int) {
-        texture.setDefaultBufferSize(width, height)
-        listener.onSurfaceTextureSizeChanged(texture, width, height)
+    private fun layout(width: Int, height: Int) {
+        val overlay = overlay()
+        val params = overlay.layoutParams as WindowManager.LayoutParams
+        params.width = width
+        params.height = height
+        service.getSystemService(WindowManager::class.java).updateViewLayout(overlay, params)
+        overlay.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+        )
+        overlay.layout(0, 0, width, height)
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     @Suppress("DEPRECATION")
-    private fun assertOutput(display: VirtualDisplay, texture: SurfaceTexture, w: Int, h: Int) {
+    private fun assertOutput(display: VirtualDisplay, w: Int, h: Int) {
+        val texture = textureView().surfaceTexture!!
+        textures.add(texture)
         val buffer: MirrorCaptureSessionTest.BufferSizeShadow = Shadow.extract(texture)
         assertEquals(Size(w, h), buffer.size)
         val size = Point()

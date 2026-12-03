@@ -1,8 +1,10 @@
 package org.nktnet.middor.services
 
 import android.app.Activity
+import android.graphics.Insets
 import android.graphics.Matrix
 import android.hardware.display.DisplayManager
+import android.util.Size
 import android.view.Display
 import android.view.TextureView
 import android.widget.FrameLayout
@@ -120,6 +122,18 @@ class MirrorCoordinateMapperTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun fitCenteredLandscapeImageInvertsFlipAndClampsToItsVisibleBounds() {
+        MirrorUtils.updatePreview(
+            texture, Size(400, 800), Size(800, 400), Insets.NONE, flip = true, rotate = false
+        )
+        val mapper = MirrorCoordinateMapper(texture)
+        assertFalse(mapper.containsImage(originX + 300f, originY + 299f))
+        assertTrue(mapper.containsImage(originX + 300f, originY + 350f))
+        assertMaps(300f, 350f, 100f, 200f)
+        assertMaps(300f, 250f, 100f, 0f)
     }
 
     @Test

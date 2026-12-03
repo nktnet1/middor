@@ -10,11 +10,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.media.projection.MediaProjectionManager
 import android.os.Looper
+import android.util.Size
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.MotionEvent
@@ -128,6 +130,26 @@ class MirrorInputServiceTest {
         assertEquals(0, closeCount)
         finish(replay)
         assertEquals(0, closeCount)
+    }
+
+    @Test
+    fun letterboxConsumesTouchesWithoutReplayingThemIntoTheApp() {
+        MirrorUtils.updatePreview(
+            texture, Size(320, 470), Size(640, 320), Insets.NONE, flip = true, rotate = false
+        )
+        tap(80f, 120f)
+        idle()
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        assertEquals(0, touch.delegations)
+
+        tap(80f, 195f)
+        idle()
+        val replay = acknowledgeReplay()
+        val bounds = RectF()
+        replay.description().getStroke(0).path.computeBounds(bounds, true)
+        assertEquals(240f, bounds.left, 0.01f)
+        assertEquals(117.5f, bounds.top, 0.01f)
+        finish(replay)
     }
 
     @Test

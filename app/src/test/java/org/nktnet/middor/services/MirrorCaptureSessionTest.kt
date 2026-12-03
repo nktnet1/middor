@@ -7,6 +7,7 @@ import android.hardware.display.VirtualDisplay
 import android.util.DisplayMetrics
 import android.util.Size
 import android.view.Surface
+import android.view.TextureView
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,77 +31,81 @@ import org.robolectric.shadows.ShadowSurfaceTexture
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 @Config(sdk = [34], shadows = [MirrorCaptureSessionTest.BufferSizeShadow::class])
 class MirrorCaptureSessionTest {
-    private val manager = RuntimeEnvironment.getApplication()
-        .getSystemService(DisplayManager::class.java)
+    private val context = RuntimeEnvironment.getApplication()
+    private val manager = context.getSystemService(DisplayManager::class.java)
+    private val preview = TextureView(context)
     private val textures = mutableListOf<SurfaceTexture>()
     private val displays = mutableListOf<VirtualDisplay>()
     private val failures = mutableListOf<RuntimeException>()
     private var density = 320
     private val session = MirrorCaptureSession(
+        preview = preview,
         densityDpi = { density },
         createDisplay = { w, h, dpi, surface ->
             manager.createVirtualDisplay("mirror", w, h, dpi, surface, 0)
                 .also { displays.add(it) }
         },
+        onGeometryChanged = { _, _ -> },
         onFailure = { failures.add(it) }
     )
 
     @After
     fun tearDown() {
         session.close()
+        preview.surfaceTexture?.release()
         textures.forEach { it.release() }
     }
 
     @Test
     fun captureResizeBeforeLayoutRestoresTheBufferAfterEveryRotation() {
-        val st = texture()
-        session.onSurfaceTextureAvailable(st, 400, 800)
+        val original = available(400, 800)
         val display = displays.single()
-        assertSize(st, 400, 800)
+        assertSize(400, 800)
         val initial = display.surface
 
         session.onCapturedContentResize(800, 400)
-        assertSize(st, 800, 400)
-        assertNotSame(initial, display.surface)
+        assertSize(800, 400)
+        assertNotSame(original, preview.surfaceTexture)
         assertFalse(initial.isValid)
-        val beforeLayout = display.surface
-        // Android resets the buffer to the layout size, which may differ due to insets.
-        layout(st, 780, 360)
-        assertSize(st, 800, 400)
-        assertNotSame(beforeLayout, display.surface)
-        assertFalse(beforeLayout.isValid)
+        val landscape = display.surface
+        // TextureView also requests the view size while adopting a new producer.
+        preview.surfaceTexture!!.setDefaultBufferSize(780, 360)
+        assertSize(800, 400)
+        layout(780, 360)
+        assertSize(800, 400)
+        assertSame(landscape, display.surface)
+        assertTrue(session.onSurfaceTextureDestroyed(original))
+        assertSame(landscape, display.surface)
 
         session.onCapturedContentResize(400, 800)
-        layout(st, 380, 760)
-        assertSize(st, 400, 800)
+        layout(380, 760)
+        assertSize(400, 800)
         session.onCapturedContentResize(800, 400)
-        layout(st, 780, 360)
-        assertSize(st, 800, 400)
+        layout(780, 360)
+        assertSize(800, 400)
         assertSame(display, displays.single())
     }
 
     @Test
     fun layoutBeforeCaptureResizeAndContentOnlyResizeUseLatestCaptureDimensions() {
-        val st = texture()
-        session.onSurfaceTextureAvailable(st, 400, 800)
+        available(400, 800)
         session.onCapturedContentResize(400, 800)
-        layout(st, 800, 400)
-        assertSize(st, 400, 800)
+        layout(800, 400)
+        assertSize(400, 800)
         session.onCapturedContentResize(800, 400)
-        assertSize(st, 800, 400)
+        assertSize(800, 400)
 
         // A captured app can rotate while the overlay has not changed size.
         session.onCapturedContentResize(400, 800)
-        assertSize(st, 400, 800)
+        assertSize(400, 800)
         assertEquals(1, displays.size)
     }
 
     @Test
     fun earlyResizeAndSurfaceRecreationReuseTheSameDisplay() {
-        val first = texture()
         session.onCapturedContentResize(800, 400)
-        session.onSurfaceTextureAvailable(first, 400, 800)
-        assertSize(first, 800, 400)
+        val first = available(400, 800)
+        assertSize(800, 400)
         val display = displays.single()
         val oldSurface = display.surface
 
@@ -109,9 +114,8 @@ class MirrorCaptureSessionTest {
         assertFalse(oldSurface.isValid)
         session.onCapturedContentResize(400, 800)
 
-        val replacement = texture()
-        session.onSurfaceTextureAvailable(replacement, 800, 400)
-        assertSize(replacement, 400, 800)
+        available(800, 400)
+        assertSize(400, 800)
         assertSame(display, displays.single())
         val current = display.surface
         // A late event from a destroyed texture must not detach or resize the new one.
@@ -123,34 +127,31 @@ class MirrorCaptureSessionTest {
 
     @Test
     fun initialLandscapeLayoutCanResizeBeforeTheFirstCaptureCallback() {
-        val st = texture()
-        session.onSurfaceTextureAvailable(st, 800, 400)
-        assertSize(st, 800, 400)
-        layout(st, 400, 800)
-        assertSize(st, 400, 800)
+        available(800, 400)
+        assertSize(800, 400)
+        layout(400, 800)
+        assertSize(400, 800)
         session.onCapturedContentResize(800, 400)
-        assertSize(st, 800, 400)
+        assertSize(800, 400)
         assertEquals(1, displays.size)
     }
 
     @Test
     fun zeroSizedInitialLayoutWaitsForUsableDimensions() {
-        val st = texture()
-        session.onSurfaceTextureAvailable(st, 0, 0)
+        available(0, 0)
         assertTrue(displays.isEmpty())
         session.onCapturedContentResize(800, 400)
-        assertSize(st, 800, 400)
+        assertSize(800, 400)
     }
 
     @Test
     @Suppress("DEPRECATION")
     fun layoutRefreshesDisplayDensityEvenWithoutACaptureSizeChange() {
-        val st = texture()
-        session.onSurfaceTextureAvailable(st, 400, 800)
+        available(400, 800)
         session.onCapturedContentResize(400, 800)
         density = 480
-        layout(st, 380, 760)
-        assertSize(st, 400, 800)
+        layout(380, 760)
+        assertSize(400, 800)
         val metrics = DisplayMetrics()
         displays.single().display.getRealMetrics(metrics)
         assertEquals(480, metrics.densityDpi)
@@ -158,8 +159,7 @@ class MirrorCaptureSessionTest {
 
     @Test
     fun invalidAndDuplicateCaptureSizesDoNotReplaceTheSurface() {
-        val st = texture()
-        session.onSurfaceTextureAvailable(st, 400, 800)
+        available(400, 800)
         session.onCapturedContentResize(400, 800)
         val current = displays.single().surface
         session.onCapturedContentResize(0, 800)
@@ -167,7 +167,7 @@ class MirrorCaptureSessionTest {
         session.onCapturedContentResize(400, 800)
         assertSame(current, displays.single().surface)
         assertTrue(current.isValid)
-        assertSize(st, 400, 800)
+        assertSize(400, 800)
     }
 
     @Test
@@ -194,11 +194,13 @@ class MirrorCaptureSessionTest {
     fun failedCreationReleasesTheSurfaceAndDoesNotTryTheProjectionAgain() {
         val attempted = mutableListOf<Surface>()
         val failed = MirrorCaptureSession(
+            preview = preview,
             densityDpi = { density },
             createDisplay = { _, _, _, surface ->
                 attempted.add(surface)
                 null
             },
+            onGeometryChanged = { _, _ -> },
             onFailure = { failures.add(it) }
         )
         val st = texture()
@@ -211,15 +213,22 @@ class MirrorCaptureSessionTest {
         failed.close()
     }
 
-    private fun texture() = SurfaceTexture(0).also { textures.add(it) }
+    private fun texture() = SurfaceTexture(false).also { textures.add(it) }
 
-    private fun layout(st: SurfaceTexture, width: Int, height: Int) {
+    private fun available(width: Int, height: Int) = texture().also {
+        preview.setSurfaceTexture(it)
+        session.onSurfaceTextureAvailable(it, width, height)
+    }
+
+    private fun layout(width: Int, height: Int) {
+        val st = preview.surfaceTexture!!
         st.setDefaultBufferSize(width, height)
         session.onSurfaceTextureSizeChanged(st, width, height)
     }
 
     @Suppress("DEPRECATION")
-    private fun assertSize(st: SurfaceTexture, width: Int, height: Int) {
+    private fun assertSize(width: Int, height: Int) {
+        val st = preview.surfaceTexture!!
         val shadow: BufferSizeShadow = Shadow.extract(st)
         assertEquals(Size(width, height), shadow.size)
         val display = displays.single()

@@ -8,8 +8,10 @@ import android.view.TextureView
 
 /** Owns the single virtual display and its current output surface on the main thread. */
 internal class MirrorCaptureSession(
+    private val preview: TextureView,
     private val densityDpi: () -> Int,
     private val createDisplay: (Int, Int, Int, Surface) -> VirtualDisplay?,
+    private val onGeometryChanged: (view: Size, capture: Size) -> Unit,
     private val onFailure: (RuntimeException) -> Unit
 ) : TextureView.SurfaceTextureListener {
     private var capturedSize: Size? = null
@@ -31,6 +33,14 @@ internal class MirrorCaptureSession(
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
         if (closed) return
+        if (texture !== st) {
+            try {
+                detachSurface()
+            } catch (e: RuntimeException) {
+                fail(e)
+                return
+            }
+        }
         texture = st
         viewSize = Size(w, h)
         configureSurface()
@@ -49,9 +59,7 @@ internal class MirrorCaptureSession(
             texture = null
             viewSize = null
             try {
-                display?.surface = null
-                surface?.release()
-                surface = null
+                detachSurface()
             } catch (e: RuntimeException) {
                 fail(e)
             }
@@ -64,38 +72,65 @@ internal class MirrorCaptureSession(
 
     private fun configureSurface() {
         val st = texture ?: return
-        val size = capturedSize ?: viewSize ?: return
+        val view = viewSize ?: return
+        val size = capturedSize ?: view
         if (size.width <= 0 || size.height <= 0) return
         try {
             val density = densityDpi()
-            st.setDefaultBufferSize(size.width, size.height)
-            val replacement = Surface(st)
-            try {
-                val existing = display
+            val outputTexture = if (surface != null && capturedSize != null && displaySize != size) {
+                // Give the compositor a fresh producer for the new capture size.
+                detachSurface()
+                replaceCaptureTexture(size).also { texture = it }
+            } else {
+                st.setDefaultBufferSize(size.width, size.height)
+                st
+            }
+            val existing = display
+            if (existing != null && (displaySize != size || displayDensity != density)) {
+                existing.resize(size.width, size.height, density)
+            }
+            if (surface == null) {
+                val output = Surface(outputTexture)
+                surface = output
                 if (existing == null) {
                     display = checkNotNull(
-                        createDisplay(size.width, size.height, density, replacement)
+                        createDisplay(size.width, size.height, density, output)
                     ) { "Unable to create mirror virtual display" }
                 } else {
-                    if (displaySize != size || displayDensity != density) {
-                        existing.resize(size.width, size.height, density)
-                    }
-                    // A new Surface forces Android to update the output even when the
-                    // underlying SurfaceTexture is unchanged.
-                    existing.surface = replacement
+                    existing.surface = output
                 }
-            } catch (e: RuntimeException) {
-                replacement.release()
-                throw e
             }
-            val previous = surface
-            surface = replacement
             displaySize = size
             displayDensity = density
-            previous?.release()
+            if (view.width > 0 && view.height > 0) onGeometryChanged(view, size)
         } catch (e: RuntimeException) {
             fail(e)
         }
+    }
+
+    private fun replaceCaptureTexture(size: Size): SurfaceTexture {
+        val replacement = object : SurfaceTexture(false) {
+            // TextureView sets the buffer size again when adopting the texture and during layout.
+            override fun setDefaultBufferSize(width: Int, height: Int) {
+                super.setDefaultBufferSize(size.width, size.height)
+            }
+        }
+        try {
+            replacement.setDefaultBufferSize(size.width, size.height)
+            // TextureView takes ownership and releases the old texture here.
+            preview.setSurfaceTexture(replacement)
+            return replacement
+        } catch (e: RuntimeException) {
+            replacement.release()
+            throw e
+        }
+    }
+
+    private fun detachSurface() {
+        val output = surface ?: return
+        display?.surface = null
+        output.release()
+        surface = null
     }
 
     private fun fail(error: RuntimeException) {
