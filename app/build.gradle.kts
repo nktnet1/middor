@@ -5,7 +5,11 @@ plugins {
 
 android {
     ndkVersion = "29.0.14206865"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     namespace = "org.nktnet.middor"
 
     defaultConfig {
