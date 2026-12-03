@@ -1,0 +1,355 @@
+package org.nktnet.middor.services
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Matrix
+import android.graphics.Point
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Size
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.WindowManager
+import android.widget.ImageButton
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.nktnet.middor.config.UserSettings
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowSurface
+import org.robolectric.shadows.ShadowWindowManagerImpl
+
+/** Exercises the actual foreground service, overlay and projection callback wiring. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+@Config(sdk = [34, 36], shadows = [
+    MirrorServiceTest.ProjectionManagerShadow::class,
+    MirrorServiceTest.ProjectionShadow::class,
+    MirrorCaptureSessionTest.BufferSizeShadow::class
+])
+class MirrorServiceTest {
+    private val controller = Robolectric.buildService(MirrorService::class.java)
+    private lateinit var service: MirrorService
+    private lateinit var windows: ShadowWindowManagerImpl
+    private lateinit var manager: ProjectionManagerShadow
+    private val textures = mutableSetOf<SurfaceTexture>()
+    private var previousTouchControls = false
+    private var previousRemoveSystemBars = false
+
+    @Before
+    fun setUp() {
+        previousTouchControls = UserSettings.touchControls.value
+        previousRemoveSystemBars = UserSettings.removeSystemBars.value
+        UserSettings.touchControls.value = false
+        UserSettings.removeSystemBars.value = false
+        service = controller.create().get()
+        windows = Shadow.extract(service.getSystemService(WindowManager::class.java))
+        manager = Shadow.extract(service.getSystemService(MediaProjectionManager::class.java))
+    }
+
+    @After
+    fun tearDown() {
+        try {
+            controller.destroy()
+            textures.forEach { it.release() }
+        } finally {
+            UserSettings.touchControls.value = previousTouchControls
+            UserSettings.removeSystemBars.value = previousRemoveSystemBars
+        }
+    }
+
+    @Test
+    fun initialCaptureSizeCorrectionKeepsTheStartingSurfaceAttached() {
+        val projection = start()
+        val texture = available(400, 800)
+        val display = projection.displays.single()
+        val surface = display.surface
+        assertOutput(display, 400, 800)
+        val initiallyOpaque = textureView().isOpaque
+
+        // Android reports the selected window's dimensions as capture begins.
+        projection.resize(400, 760)
+        assertOutput(display, 400, 760)
+        assertSame(texture, textureView().surfaceTexture)
+        assertSame(surface, display.surface)
+        assertTrue(initiallyOpaque)
+        assertEquals(Rect(0, 20, 400, 780), textureView().clipBounds)
+        assertFalse(textureView().isOpaque)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+
+        projection.resize(400, 800)
+        assertOutput(display, 400, 800)
+        assertSame(surface, display.surface)
+        assertTrue(textureView().isOpaque)
+    }
+
+    @Test
+    fun portraitLockedOverlayFollowsCapturedAppRotationWithoutAnotherProjection() {
+        val projection = start()
+        val original = available(400, 800)
+        val display = projection.displays.single()
+        val firstSurface = display.surface
+
+        projection.resize(800, 400)
+        assertOutput(display, 800, 400)
+        assertSame(original, textureView().surfaceTexture)
+        assertSame(firstSurface, display.surface)
+        assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
+        // Equal 100 px source distances start out as 50 px by 200 px in the view.
+        val points = floatArrayOf(200f, 400f, 250f, 400f, 200f, 600f)
+        textureView().getTransform(Matrix()).mapPoints(points)
+        assertEquals(50f, kotlin.math.abs(points[2] - points[0]), 0.01f)
+        assertEquals(50f, kotlin.math.abs(points[5] - points[1]), 0.01f)
+        // A portrait-locked overlay does not have to rotate with the captured app.
+        layout(400, 800)
+        assertOutput(display, 800, 400)
+        projection.resize(400, 800)
+        assertOutput(display, 400, 800)
+        assertEquals(Rect(0, 0, 400, 800), textureView().clipBounds)
+        projection.resize(800, 400)
+        assertOutput(display, 800, 400)
+        assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
+        assertEquals(1, manager.projections.size)
+        assertEquals(1, projection.displays.size)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun rotationInEitherCallbackOrderUpdatesTheCaptureOnTheSameSurface() {
+        val projection = start()
+        projection.resize(800, 400)
+        available(800, 400)
+        val display = projection.displays.single()
+        assertOutput(display, 800, 400)
+        projection.resize(400, 800)
+        val beforeLayout = display.surface
+        layout(380, 760)
+        assertSame(beforeLayout, display.surface)
+        assertOutput(display, 400, 800)
+        layout(780, 360)
+        assertOutput(display, 400, 800)
+        assertEquals(Rect(300, 0, 480, 360), textureView().clipBounds)
+        projection.resize(800, 400)
+        assertOutput(display, 800, 400)
+        assertEquals(Rect(30, 0, 750, 360), textureView().clipBounds)
+        assertSame(beforeLayout, display.surface)
+        assertEquals(1, projection.displays.size)
+    }
+
+    @Test
+    fun destroyedTextureIsReplacedWithoutReusingTheCaptureToken() {
+        val projection = start()
+        val listener = listener()
+        val original = available(400, 800)
+        val display = projection.displays.single()
+        val oldSurface = display.surface
+        assertTrue(listener.onSurfaceTextureDestroyed(original))
+        assertNull(display.surface)
+        assertFalse(oldSurface.isValid)
+
+        projection.resize(800, 400)
+        available(400, 800)
+        assertOutput(display, 800, 400)
+        assertNotSame(oldSurface, display.surface)
+        assertTrue(listener.onSurfaceTextureDestroyed(original))
+        assertOutput(display, 800, 400)
+        assertEquals(1, manager.projections.size)
+        assertEquals(1, projection.displays.size)
+    }
+
+    @Test
+    fun stopActionReleasesTheDisplayAndIgnoresLateCallbacks() {
+        val projection = start()
+        val listener = listener()
+        available(400, 800)
+        val display = projection.displays.single()
+        val displayId = display.display.displayId
+        val surface = display.surface
+        service.onStartCommand(Intent(MirrorService.ACTION_STOP_SERVICE), 0, 2)
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertTrue(windows.views.isEmpty())
+        assertFalse(surface.isValid)
+        assertNull(service.getSystemService(DisplayManager::class.java).getDisplay(displayId))
+        assertEquals(1, projection.stopCount)
+        projection.resize(800, 400)
+        listener.onSurfaceTextureAvailable(texture(), 800, 400)
+        assertEquals(1, projection.displays.size)
+    }
+
+    @Test
+    fun staleProjectionStopDoesNotStopAReplacementSession() {
+        val first = start()
+        available(400, 800)
+        val previousSurface = first.displays.single().surface
+        val second = start()
+        assertEquals(1, first.stopCount)
+        assertFalse(previousSurface.isValid)
+        available(800, 400)
+        // stop() posts its callback to the main handler. It must not stop the new session.
+        idle()
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertOutput(second.displays.single(), 800, 400)
+        second.notifyStop()
+        idle()
+        assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun deniedCaptureDoesNotCreateAnOverlayOrDisplay() {
+        service.onStartCommand(startIntent(Activity.RESULT_CANCELED), 0, 1)
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertTrue(windows.views.isEmpty())
+        assertTrue(manager.projections.isEmpty())
+    }
+
+    @Test
+    fun closeButtonStillStopsTheServiceAfterRotation() {
+        val projection = start()
+        available(400, 800)
+        projection.resize(800, 400)
+        assertOutput(projection.displays.single(), 800, 400)
+        val overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
+        val button = (0 until overlay.childCount).map(overlay::getChildAt)
+            .filterIsInstance<ImageButton>().single()
+        assertTrue(button.performClick())
+        assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    private fun start(): ProjectionShadow {
+        val before = manager.projections.size
+        assertEquals(android.app.Service.START_NOT_STICKY,
+            service.onStartCommand(startIntent(Activity.RESULT_OK), 0, before + 1))
+        assertEquals(before + 1, manager.projections.size)
+        assertEquals(Looper.getMainLooper(), manager.projections.last().handler.looper)
+        return manager.projections.last()
+    }
+
+    private fun startIntent(result: Int) = Intent(service, MirrorService::class.java).apply {
+        action = MirrorService.ACTION_START_OVERLAY
+        putExtra(MirrorService.EXTRA_RESULT_CODE, result)
+        putExtra(MirrorService.EXTRA_RESULT_INTENT, Intent())
+    }
+
+    private fun listener() = textureView().surfaceTextureListener!!
+
+    private fun overlay() = windows.views.filterIsInstance<MirrorOverlayView>().single()
+
+    private fun textureView() = overlay().getChildAt(0) as TextureView
+
+    private fun texture() = SurfaceTexture(false).also { textures.add(it) }
+
+    private fun available(w: Int, h: Int) = texture().also {
+        layout(w, h)
+        textureView().setSurfaceTexture(it)
+        listener().onSurfaceTextureAvailable(it, w, h)
+    }
+
+    private fun layout(width: Int, height: Int) {
+        val overlay = overlay()
+        val params = overlay.layoutParams as WindowManager.LayoutParams
+        params.width = width
+        params.height = height
+        service.getSystemService(WindowManager::class.java).updateViewLayout(overlay, params)
+        overlay.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+        )
+        overlay.layout(0, 0, width, height)
+    }
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    @Suppress("DEPRECATION")
+    private fun assertOutput(display: VirtualDisplay, w: Int, h: Int) {
+        val texture = textureView().surfaceTexture!!
+        textures.add(texture)
+        val buffer: MirrorCaptureSessionTest.BufferSizeShadow = Shadow.extract(texture)
+        assertEquals(Size(w, h), buffer.size)
+        val size = Point()
+        display.display.getRealSize(size)
+        assertEquals(Point(w, h), size)
+        assertTrue(display.surface.isValid)
+        val output: ShadowSurface = Shadow.extract(display.surface)
+        assertSame(texture, output.surfaceTexture)
+    }
+
+    // MediaProjection permission and compositor IPC are not implemented by Robolectric.
+    // Shadow only that boundary and let its real DisplayManager shadow manage the display.
+    @Implements(MediaProjectionManager::class)
+    class ProjectionManagerShadow {
+        val projections = mutableListOf<ProjectionShadow>()
+
+        @Implementation
+        protected fun getMediaProjection(resultCode: Int, data: Intent): MediaProjection? {
+            if (resultCode != Activity.RESULT_OK) return null
+            return Shadow.newInstanceOf(MediaProjection::class.java).also {
+                projections.add(Shadow.extract(it))
+            }
+        }
+    }
+
+    @Implements(MediaProjection::class)
+    class ProjectionShadow {
+        val displays = mutableListOf<VirtualDisplay>()
+        lateinit var handler: Handler
+            private set
+        private lateinit var callback: MediaProjection.Callback
+        var stopCount = 0
+            private set
+
+        @Implementation
+        protected fun registerCallback(callback: MediaProjection.Callback, handler: Handler) {
+            this.callback = callback
+            this.handler = handler
+        }
+
+        @Implementation
+        protected fun createVirtualDisplay(name: String, width: Int, height: Int, density: Int,
+                                           flags: Int, surface: Surface,
+                                           callback: VirtualDisplay.Callback?,
+                                           handler: Handler?): VirtualDisplay {
+            check(displays.isEmpty()) { "A projection token may create only one virtual display" }
+            check(flags == DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)
+            val manager = RuntimeEnvironment.getApplication().getSystemService(DisplayManager::class.java)
+            return manager.createVirtualDisplay(name, width, height, density, surface, 0)
+                .also { displays.add(it) }
+        }
+
+        @Implementation
+        protected fun stop() {
+            stopCount++
+            notifyStop()
+        }
+
+        fun resize(w: Int, h: Int) {
+            handler.post { callback.onCapturedContentResize(w, h) }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        fun notifyStop() {
+            handler.post { callback.onStop() }
+        }
+    }
+}

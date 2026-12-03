@@ -10,10 +10,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
+import android.media.projection.MediaProjectionManager
 import android.os.Looper
+import android.util.Size
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.MotionEvent
@@ -53,7 +56,9 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], shadows = [
     MirrorInputServiceTest.TouchControllerShadow::class,
-    MirrorInputServiceTest.InputServiceShadow::class
+    MirrorInputServiceTest.InputServiceShadow::class,
+    MirrorServiceTest.ProjectionManagerShadow::class,
+    MirrorServiceTest.ProjectionShadow::class
 ])
 class MirrorInputServiceTest {
     private val controller = Robolectric.buildService(MirrorInputService::class.java)
@@ -125,6 +130,26 @@ class MirrorInputServiceTest {
         assertEquals(0, closeCount)
         finish(replay)
         assertEquals(0, closeCount)
+    }
+
+    @Test
+    fun letterboxConsumesTouchesWithoutReplayingThemIntoTheApp() {
+        MirrorUtils.updatePreview(
+            texture, Size(320, 470), Size(640, 320), Insets.NONE, flip = true, rotate = false
+        )
+        tap(80f, 120f)
+        idle()
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        assertEquals(0, touch.delegations)
+
+        tap(80f, 195f)
+        idle()
+        val replay = acknowledgeReplay()
+        val bounds = RectF()
+        replay.description().getStroke(0).path.computeBounds(bounds, true)
+        assertEquals(240f, bounds.left, 0.01f)
+        assertEquals(117.5f, bounds.top, 0.01f)
+        finish(replay)
     }
 
     @Test
@@ -459,38 +484,60 @@ class MirrorInputServiceTest {
     @Test
     fun missingAccessibilityStopsWhenTouchControlsAreEnabled() {
         service.hideMirror()
+        assertTrue(MirrorInputService.connected == null)
         val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
         val mirrorService = mirrorController.get()
-        mirrorService.onStartCommand(startIntent(mirrorService), 0, 1)
-        assertTrue(shadowOf(mirrorService).isStoppedBySelf)
-        assertTrue(windows.views.isEmpty())
-        mirrorController.destroy()
+        try {
+            mirrorService.onStartCommand(startIntent(mirrorService), 0, 1)
+            assertTrue(shadowOf(mirrorService).isStoppedBySelf)
+            assertTrue(projectionManager(mirrorService).projections.isEmpty())
+            assertTrue(windows.views.isEmpty())
+        } finally {
+            mirrorController.destroy()
+        }
     }
 
     @Test
     fun viewOnlyModeStaysOpaqueAndBlocksTheHiddenAppWithoutAccessibility() {
         service.hideMirror()
+        assertTrue(MirrorInputService.connected == null)
         UserSettings.touchControls.value = false
         val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
         val mirrorService = mirrorController.get()
+        val mirrorWindows: ShadowWindowManagerImpl = Shadow.extract(
+            mirrorService.getSystemService(WindowManager::class.java)
+        )
+        val manager = projectionManager(mirrorService)
         try {
             mirrorService.onStartCommand(startIntent(mirrorService), 0, 1)
-            val viewOnly = windows.views.filterIsInstance<MirrorOverlayView>().single()
+            assertFalse(shadowOf(mirrorService).isStoppedBySelf)
+            assertEquals(1, manager.projections.size)
+            val viewOnly = mirrorWindows.views.filterIsInstance<MirrorOverlayView>().single()
+            layoutOverlay(viewOnly)
             val params = viewOnly.layoutParams as WindowManager.LayoutParams
             assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, params.type)
             assertEquals(PixelFormat.OPAQUE, params.format)
             assertEquals(1f, params.alpha, 0f)
+            assertEquals(Color.BLACK, (viewOnly.background as ColorDrawable).color)
             assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 80f, 180f, 0)
-            assertTrue(viewOnly.dispatchTouchEvent(event))
-            event.recycle()
+            try {
+                assertTrue(viewOnly.dispatchTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
             assertFalse(shadowOf(mirrorService).isStoppedBySelf)
             assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
         } finally {
             mirrorController.destroy()
         }
+        assertEquals(1, manager.projections.single().stopCount)
+        assertTrue(mirrorWindows.views.isEmpty())
         assertTrue(windows.views.isEmpty())
     }
+
+    private fun projectionManager(context: Context): MirrorServiceTest.ProjectionManagerShadow =
+        Shadow.extract(context.getSystemService(MediaProjectionManager::class.java))
 
     // The Java setter is public, but the shadow's synthetic property has a protected getter.
     @Suppress("UsePropertyAccessSyntax")
@@ -529,12 +576,12 @@ class MirrorInputServiceTest {
         assertTrue(MirrorCoordinateMapper(texture).isReady)
     }
 
-    private fun layoutOverlay() {
-        overlay.measure(
+    private fun layoutOverlay(view: MirrorOverlayView = overlay) {
+        view.measure(
             View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(470, View.MeasureSpec.EXACTLY)
         )
-        overlay.layout(0, 0, 320, 470)
+        view.layout(0, 0, 320, 470)
     }
 
     private fun acknowledgeReplay(): GestureDispatch {

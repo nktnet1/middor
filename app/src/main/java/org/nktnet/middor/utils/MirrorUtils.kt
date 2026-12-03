@@ -2,14 +2,19 @@ package org.nktnet.middor.utils
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Insets
 import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Size
 import android.view.Surface
 import android.view.TextureView
-import org.nktnet.middor.config.UserSettings
 
 object MirrorUtils {
     fun obtainProjection(
@@ -32,61 +37,49 @@ object MirrorUtils {
                 override fun onCapturedContentResize(width: Int, height: Int) {
                     onResize(width, height)
                 }
-            }, null)
+            }, Handler(Looper.getMainLooper()))
         }
     }
 
     fun createVirtualDisplay(
         projection: MediaProjection,
-        textureView: TextureView,
         displayName: String,
-        densityDpi: Int
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Surface
     ): VirtualDisplay? {
         return projection.createVirtualDisplay(
             displayName,
-            textureView.width,
-            textureView.height,
+            width,
+            height,
             densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            Surface(textureView.surfaceTexture),
+            surface,
             null,
             null
         )
     }
 
-    fun setupTextureView(
-        context: Context,
-        cropTop: Int,
-        cropBottom: Int,
-        cropLeft: Int,
-        cropRight: Int,
-        onAvailable: (TextureView) -> Unit
-    ): TextureView {
-        return TextureView(context).apply {
-            val flip = UserSettings.flipHorizontally.value
-            val rotate = UserSettings.rotate180.value
-            fun updateTransform(w: Int, h: Int) {
-                setTransform(imageTransform(
-                    w, h, cropTop, cropBottom, cropLeft, cropRight, flip, rotate
-                ))
-            }
-            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(
-                    st: android.graphics.SurfaceTexture, w: Int, h: Int
-                ) {
-                    st.setDefaultBufferSize(w, h)
-                    updateTransform(w, h)
-                    onAvailable(this@apply)
-                }
-                override fun onSurfaceTextureSizeChanged(
-                    st: android.graphics.SurfaceTexture, w: Int, h: Int
-                ) {
-                    updateTransform(w, h)
-                }
-                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = true
-                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
-            }
+    internal fun updatePreview(
+        texture: TextureView,
+        view: Size,
+        capture: Size,
+        crop: Insets,
+        flip: Boolean,
+        rotate: Boolean
+    ) {
+        val fit = fitScale(view.width, view.height, capture.width, capture.height)
+        val left = (view.width - capture.width * fit) / 2f
+        val top = (view.height - capture.height * fit) / 2f
+        texture.isOpaque = left <= 0f && top <= 0f
+        texture.clipBounds = Rect().also {
+            RectF(left, top, view.width - left, view.height - top).roundOut(it)
         }
+        texture.setTransform(imageTransform(
+            view.width, view.height, crop.top, crop.bottom, crop.left, crop.right,
+            flip, rotate, capture.width, capture.height
+        ))
     }
 
     /** The same matrix renders the image and is inverted for touch mapping. */
@@ -98,13 +91,17 @@ object MirrorUtils {
         cropLeft: Int,
         cropRight: Int,
         flip: Boolean,
-        rotate: Boolean
+        rotate: Boolean,
+        captureWidth: Int = width,
+        captureHeight: Int = height
     ): Matrix {
-        val cropW = (width - cropLeft - cropRight).coerceAtLeast(1)
-        val cropH = (height - cropTop - cropBottom).coerceAtLeast(1)
-        val scale = maxOf(width.toFloat() / cropW, height.toFloat() / cropH)
+        val cropW = (captureWidth - cropLeft - cropRight).coerceAtLeast(1)
+        val cropH = (captureHeight - cropTop - cropBottom).coerceAtLeast(1)
+        val zoom = maxOf(captureWidth.toFloat() / cropW, captureHeight.toFloat() / cropH)
+        val scale = fitScale(width, height, captureWidth, captureHeight) * zoom
         return Matrix().apply {
-            setScale(scale, scale)
+            // TextureView first stretches the buffer to the view's full size.
+            setScale(captureWidth * scale / width, captureHeight * scale / height)
             postTranslate(
                 -cropLeft * scale + (width - cropW * scale) / 2f,
                 -cropTop * scale + (height - cropH * scale) / 2f
@@ -114,8 +111,6 @@ object MirrorUtils {
         }
     }
 
-    fun releaseProjection(projection: MediaProjection?, virtualDisplay: VirtualDisplay?) {
-        virtualDisplay?.release()
-        projection?.stop()
-    }
+    private fun fitScale(width: Int, height: Int, captureWidth: Int, captureHeight: Int) =
+        minOf(width.toFloat() / captureWidth, height.toFloat() / captureHeight)
 }

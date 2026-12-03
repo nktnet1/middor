@@ -46,7 +46,7 @@ internal class MirrorTouchController(
             downY = event.rawY
             closing = overlay.containsClose(downX, downY)
             closeTap = closing
-            mapper = MirrorCoordinateMapper(texture)
+            mapper = MirrorCoordinateMapper(texture).takeIf { it.containsImage(downX, downY) }
         }
         val distance = abs(event.rawX - downX) + abs(event.rawY - downY)
         if (distance > touchSlop || event.pointerCount > 1) {
@@ -63,7 +63,7 @@ internal class MirrorTouchController(
             }
             return
         }
-        if (!UserSettings.touchControls.value) return
+        if (!UserSettings.touchControls.value || mapper == null) return
         overlay.showTouch(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> addPointer(event, event.actionIndex)
@@ -91,7 +91,7 @@ internal class MirrorTouchController(
     }
 
     private fun addPointer(event: MotionEvent, index: Int) {
-        if (mapper?.isReady != true) return
+        if (mapper?.containsImage(event.getRawX(index), event.getRawY(index)) != true) return
         if (strokes.size >= GestureDescription.getMaxStrokeCount()) {
             invalid = true
             return

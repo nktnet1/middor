@@ -4,10 +4,11 @@ import android.app.Activity
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.hardware.display.VirtualDisplay
+import android.graphics.Insets
 import android.media.projection.MediaProjection
 import android.os.IBinder
 import android.util.Log
+import android.view.TextureView
 import android.view.WindowManager
 import androidx.core.graphics.toColorInt
 import org.nktnet.middor.R
@@ -20,14 +21,9 @@ class MirrorService : Service() {
 
     private var projection: MediaProjection? = null
     private var inputService: MirrorInputService? = null
-    private var virtualDisplay: VirtualDisplay? = null
+    private var captureSession: MirrorCaptureSession? = null
     private var viewOnlyOverlay: MirrorOverlayView? = null
     private val windowManager by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
-
-    private var cropTop = 0
-    private var cropBottom = 0
-    private var cropLeft = 0
-    private var cropRight = 0
 
     companion object {
         private const val TAG = "MirrorService"
@@ -73,14 +69,15 @@ class MirrorService : Service() {
                     return START_NOT_STICKY
                 }
 
-                if (UserSettings.removeSystemBars.value) {
-                    cropTop = intent.getIntExtra(EXTRA_CROP_TOP, 0)
-                    cropBottom = intent.getIntExtra(EXTRA_CROP_BOTTOM, 0)
-                    cropLeft = intent.getIntExtra(EXTRA_CROP_LEFT, 0)
-                    cropRight = intent.getIntExtra(EXTRA_CROP_RIGHT, 0)
-                }
-
-                startFullScreenOverlay(resultCode, data)
+                val crop = if (UserSettings.removeSystemBars.value) {
+                    Insets.of(
+                        intent.getIntExtra(EXTRA_CROP_LEFT, 0),
+                        intent.getIntExtra(EXTRA_CROP_TOP, 0),
+                        intent.getIntExtra(EXTRA_CROP_RIGHT, 0),
+                        intent.getIntExtra(EXTRA_CROP_BOTTOM, 0)
+                    )
+                } else Insets.NONE
+                startFullScreenOverlay(resultCode, data, crop)
                 return START_NOT_STICKY
             }
             else -> Unit
@@ -88,7 +85,8 @@ class MirrorService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startFullScreenOverlay(resultCode: Int, data: Intent) {
+    private fun startFullScreenOverlay(resultCode: Int, data: Intent, crop: Insets) {
+        if (captureSession != null) removeOverlay()
         val accessibility = MirrorInputService.connected
         if (UserSettings.touchControls.value && accessibility == null) {
             ToastManager.show(this, getString(R.string.settings_accessibility_not_connected))
@@ -96,34 +94,37 @@ class MirrorService : Service() {
             return
         }
 
-        val textureView = MirrorUtils.setupTextureView(
-            context = this,
-            cropTop = cropTop,
-            cropBottom = cropBottom,
-            cropLeft = cropLeft,
-            cropRight = cropRight
-        ) { tv ->
-            virtualDisplay = projection?.let {
-                MirrorUtils.createVirtualDisplay(
-                    it,
-                    tv,
-                    VIRTUAL_DISPLAY_NAME,
-                    resources.displayMetrics.densityDpi
-                )
+        val textureView = TextureView(this)
+        val flip = UserSettings.flipHorizontally.value
+        val rotate = UserSettings.rotate180.value
+        val capture = MirrorCaptureSession(
+            densityDpi = { resources.displayMetrics.densityDpi },
+            createDisplay = { w, h, density, surface ->
+                projection?.let {
+                    MirrorUtils.createVirtualDisplay(it, VIRTUAL_DISPLAY_NAME, w, h, density, surface)
+                }
+            },
+            onGeometryChanged = { view, content ->
+                MirrorUtils.updatePreview(textureView, view, content, crop, flip, rotate)
+            },
+            onFailure = {
+                Log.e(TAG, "Unable to configure mirror capture surface", it)
+                stopSelf()
             }
-        }
-
-        val densityDpi = resources.displayMetrics.densityDpi
+        )
+        textureView.surfaceTextureListener = capture
+        captureSession = capture
         projection = MirrorUtils.obtainProjection(
             context = this,
             resultCode = resultCode,
             data = data,
-            onStop = { stopSelf() },
-            onResize = { w, h ->
-                virtualDisplay?.resize(w, h, densityDpi)
-                textureView.surfaceTexture?.setDefaultBufferSize(w, h)
-            }
+            onStop = { if (captureSession === capture) stopSelf() },
+            onResize = capture::onCapturedContentResize
         )
+        if (projection == null) {
+            stopSelf()
+            return
+        }
 
         if (!UserSettings.touchControls.value) {
             try {
@@ -157,6 +158,9 @@ class MirrorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun removeOverlay() {
+        val capture = captureSession
+        captureSession = null
+        capture?.close()
         inputService?.hideMirror()
         inputService = null
         viewOnlyOverlay?.let {
@@ -164,8 +168,8 @@ class MirrorService : Service() {
             it.removeAllViews()
         }
         viewOnlyOverlay = null
-        MirrorUtils.releaseProjection(projection, virtualDisplay)
-        virtualDisplay = null
+        val previousProjection = projection
         projection = null
+        previousProjection?.stop()
     }
 }

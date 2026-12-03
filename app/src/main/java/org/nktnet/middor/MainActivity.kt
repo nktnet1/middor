@@ -126,7 +126,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        stopService(Intent(this, MirrorService::class.java))
+        if (!isChangingConfigurations) {
+            stopService(Intent(this, MirrorService::class.java))
+        }
         super.onDestroy()
     }
 
