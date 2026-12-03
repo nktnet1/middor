@@ -6,9 +6,12 @@ import android.accessibilityservice.TouchInteractionController
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Point
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Size
 import android.view.Display
 import android.view.MotionEvent
 import android.view.TextureView
@@ -154,7 +157,7 @@ class MirrorInputService : AccessibilityService() {
     }
 
     /** Physical input is intercepted upstream; the video window stays untouchable. */
-    fun showMirror(texture: TextureView, onClose: () -> Unit): Boolean {
+    internal fun showMirror(overlay: MirrorOverlayView, visibleCaptureSize: () -> Size?): Boolean {
         removeMirror()
         if (!prepareInput()) return false
         if (!accessibilityManager.isTouchExplorationEnabled) {
@@ -163,13 +166,14 @@ class MirrorInputService : AccessibilityService() {
             return false
         }
         return try {
-            val overlay = MirrorOverlayView(this).apply { setup(texture, onClose) }
+            val texture = overlay.texture
             val controller = touchController ?: return false
             lateinit var active: MirrorTouchSession
-            val recorder = MirrorTouchController(texture, overlay, onClose) { active.enqueue(it) }
+            val recorder = MirrorTouchController(texture, overlay, overlay::closeMirror) { active.enqueue(it) }
             active = MirrorTouchSession(
                 recorder,
                 overlay::containsInput,
+                { fullScreenTarget(texture, visibleCaptureSize()) },
                 controller::requestDelegating,
                 { gesture, callback -> dispatchGesture(gesture, callback, handler) },
                 ::stopForInputFailure
@@ -188,6 +192,19 @@ class MirrorInputService : AccessibilityService() {
             hideMirror()
             false
         }
+    }
+
+    fun invalidateTouchTarget() = session?.invalidateTarget()
+
+    private fun fullScreenTarget(texture: TextureView, capture: Size?): MirrorTouchSession.Target? {
+        if (capture == null || texture.width <= 0 || texture.height <= 0) return null
+        val display = texture.display ?: return null
+        if (display.displayId != Display.DEFAULT_DISPLAY) return null
+        val screen = Point().also { display.getRealSize(it) }
+        // MediaProjection reports dimensions without the window's location. The source
+        // bounds are only known when the captured window fills this display.
+        if (capture.width != screen.x || capture.height != screen.y) return null
+        return MirrorTouchSession.Target(Rect(0, 0, screen.x, screen.y), display.rotation)
     }
 
     fun hideMirror() {

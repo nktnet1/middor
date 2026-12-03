@@ -1,24 +1,58 @@
 package org.nktnet.middor.services
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
-import android.view.WindowManager
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.WindowMetrics
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import org.nktnet.middor.R
 import org.nktnet.middor.config.UserSettings
+import org.nktnet.middor.utils.MirrorUtils
 
 /** Only the video is transformed. Controls and feedback keep their visible screen positions. */
-internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
+@SuppressLint("ViewConstructor") // The services create this view with its close action.
+internal class MirrorOverlayView(
+    context: Context,
+    private val onClose: () -> Unit,
+    private val onPreviewChanged: () -> Unit = {},
+    private val displayMetrics: () -> WindowMetrics = {
+        context.getSystemService(WindowManager::class.java).maximumWindowMetrics
+    }
+) : FrameLayout(context) {
+    private data class DisplayLayout(
+        val bounds: Rect,
+        val systemBars: Insets,
+        val reserved: Insets,
+        val safe: Insets,
+        val captureExclusions: List<Insets>
+    )
+
+    val texture = TextureView(context)
+    private val removeSystemBars = UserSettings.removeSystemBars.value
+    private val flip = UserSettings.flipHorizontally.value
+    private val rotate = UserSettings.rotate180.value
+    private var displayLayout: DisplayLayout? = null
+    private val windowBounds = Rect()
+    private val windowLocation = IntArray(2)
+    private val windowLayoutListener = ViewTreeObserver.OnPreDrawListener { fitWindowToDisplay() }
+    private var viewSize = Size(0, 0)
+    private var captureSize = Size(0, 0)
     private val feedback = TouchFeedbackView(context)
     private val close = ImageButton(context).apply {
         contentDescription = context.getString(R.string.mirror_close_description)
@@ -30,20 +64,142 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
         setColorFilter(Color.WHITE)
     }
 
-    fun setup(texture: TextureView, onClose: () -> Unit) {
+    init {
         setBackgroundColor(Color.BLACK)
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(feedback, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        close.setOnClickListener { onClose() }
+        close.setOnClickListener { closeMirror() }
         val corner = UserSettings.closeButtonPosition.value.gravity
         addView(close, LayoutParams(120, 120, corner).apply {
-            setMargins(40, if (UserSettings.removeSystemBars.value) 40 else 90, 40, 40)
+            setMargins(CLOSE_MARGIN, minimumTopMargin, CLOSE_MARGIN, CLOSE_MARGIN)
         })
         // View-only mode must consume touches instead of sending them to the hidden app.
         setOnTouchListener { view, event ->
             if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
             true
         }
+    }
+
+    private val minimumTopMargin: Int
+        get() = if (removeSystemBars) CLOSE_MARGIN else 90
+
+    fun closeMirror() = onClose()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(windowLayoutListener)
+        refreshInsets()
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(windowLayoutListener)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        refreshInsets()
+        return insets
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        refreshInsets()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshInsets()
+    }
+
+    fun updateCaptureGeometry(view: Size, capture: Size) {
+        viewSize = view
+        captureSize = capture
+        updatePreview()
+    }
+
+    private fun refreshInsets() {
+        // Display metrics also include bars below accessibility overlays in the window stack.
+        val metrics = displayMetrics()
+        if (metrics.bounds.isEmpty) return
+        val insets = metrics.windowInsets
+        val bars = insets.getInsets(WindowInsets.Type.systemBars())
+        val layout = DisplayLayout(
+            Rect(metrics.bounds), bars, if (removeSystemBars) bars else navigationSpace(insets),
+            insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()),
+            listOf(
+                bars,
+                insets.getInsets(WindowInsets.Type.navigationBars()),
+                insets.getInsets(WindowInsets.Type.statusBars()),
+                insets.getInsets(WindowInsets.Type.displayCutout()),
+                insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
+            )
+        )
+        val changed = layout != displayLayout
+        displayLayout = layout
+        fitWindowToDisplay(changed)
+    }
+
+    private fun fitWindowToDisplay(displayChanged: Boolean = false): Boolean {
+        val layout = displayLayout ?: return true
+        if (width <= 0 || height <= 0) {
+            setPadding(layout.reserved.left, layout.reserved.top, layout.reserved.right, layout.reserved.bottom)
+            return true
+        }
+        // A window can move between display edges without resizing its view hierarchy.
+        getLocationOnScreen(windowLocation)
+        val left = windowLocation[0]
+        val top = windowLocation[1]
+        if (!displayChanged && windowBounds.left == left && windowBounds.top == top &&
+            windowBounds.width() == width && windowBounds.height() == height
+        ) return true
+        windowBounds.set(left, top, left + width, top + height)
+        val padding = MirrorUtils.insetsWithinWindow(layout.bounds, windowBounds, layout.reserved)
+        val paddingChanged = paddingLeft != padding.left || paddingTop != padding.top ||
+            paddingRight != padding.right || paddingBottom != padding.bottom
+        if (paddingChanged) setPadding(padding.left, padding.top, padding.right, padding.bottom)
+        // Let the system controls show through the reserved part of the full window.
+        clipBounds = if (padding == Insets.NONE) null else Rect(
+            padding.left, padding.top, width - padding.right, height - padding.bottom
+        )
+        positionClose(MirrorUtils.insetsWithinWindow(layout.bounds, windowBounds, layout.safe), padding)
+        if (displayChanged) updatePreview() else onPreviewChanged()
+        return !paddingChanged
+    }
+
+    private fun navigationSpace(insets: WindowInsets): Insets {
+        val navigation = insets.getInsets(WindowInsets.Type.navigationBars())
+        val buttons = insets.getInsets(WindowInsets.Type.tappableElement())
+        // Keep side navigation and button bars visible while drawing through gesture insets.
+        return Insets.max(Insets.of(
+            navigation.left,
+            if (buttons.top > 0) navigation.top else 0,
+            navigation.right,
+            if (buttons.bottom > 0) navigation.bottom else 0
+        ), insets.getInsets(WindowInsets.Type.captionBar() or WindowInsets.Type.systemOverlays()))
+    }
+
+    private fun positionClose(safe: Insets, padding: Insets) {
+        val params = close.layoutParams as LayoutParams
+        val left = CLOSE_MARGIN + (safe.left - padding.left).coerceAtLeast(0)
+        val top = maxOf(minimumTopMargin, CLOSE_MARGIN + safe.top - padding.top)
+        val right = CLOSE_MARGIN + (safe.right - padding.right).coerceAtLeast(0)
+        val bottom = CLOSE_MARGIN + (safe.bottom - padding.bottom).coerceAtLeast(0)
+        if (params.leftMargin != left || params.topMargin != top ||
+            params.rightMargin != right || params.bottomMargin != bottom
+        ) {
+            params.setMargins(left, top, right, bottom)
+            close.layoutParams = params
+        }
+    }
+
+    private fun updatePreview() {
+        if (viewSize.width > 0 && viewSize.height > 0) {
+            val crop = displayLayout?.let {
+                MirrorUtils.captureCrop(it.bounds, captureSize, it.reserved, it.captureExclusions)
+            } ?: Insets.NONE
+            MirrorUtils.updatePreview(texture, viewSize, captureSize, crop, flip, rotate)
+        }
+        onPreviewChanged()
     }
 
     fun containsClose(rawX: Float, rawY: Float): Boolean {
@@ -56,11 +212,13 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
     fun containsInput(rawX: Float, rawY: Float): Boolean {
         val location = IntArray(2)
         getLocationOnScreen(location)
-        val insets = rootWindowInsets?.getInsets(WindowInsets.Type.systemBars())
         val x = rawX - location[0]
         val y = rawY - location[1]
-        return x >= (insets?.left ?: 0) && x < width - (insets?.right ?: 0) &&
-            y >= (insets?.top ?: 0) && y < height - (insets?.bottom ?: 0)
+        val bounds = Rect(location[0], location[1], location[0] + width, location[1] + height)
+        val bars = displayLayout?.let {
+            MirrorUtils.insetsWithinWindow(it.bounds, bounds, it.systemBars)
+        } ?: Insets.NONE
+        return x >= bars.left && x < width - bars.right && y >= bars.top && y < height - bars.bottom
     }
 
     fun showTouch(event: MotionEvent) {
@@ -70,6 +228,8 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
     fun clearTouch() = feedback.clearTouch()
 
     companion object {
+        private const val CLOSE_MARGIN = 40
+
         fun layoutParams(type: Int, touchable: Boolean) = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -77,16 +237,12 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.OPAQUE
+            PixelFormat.TRANSLUCENT
         ).apply {
             alpha = 1f
             gravity = Gravity.TOP
-            layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            if (!UserSettings.removeSystemBars.value) {
-                flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-            }
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
         }
     }
 }

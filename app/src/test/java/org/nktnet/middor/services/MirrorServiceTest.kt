@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -87,22 +88,20 @@ class MirrorServiceTest {
         val display = projection.displays.single()
         val surface = display.surface
         assertOutput(display, 400, 800)
-        val initiallyOpaque = textureView().isOpaque
+        assertPreviewFills(400, 800)
 
         // Android reports the selected window's dimensions as capture begins.
         projection.resize(400, 760)
         assertOutput(display, 400, 760)
         assertSame(texture, textureView().surfaceTexture)
         assertSame(surface, display.surface)
-        assertTrue(initiallyOpaque)
-        assertEquals(Rect(0, 20, 400, 780), textureView().clipBounds)
-        assertFalse(textureView().isOpaque)
+        assertPreviewFills(400, 800)
         assertFalse(shadowOf(service).isStoppedBySelf)
 
         projection.resize(400, 800)
         assertOutput(display, 400, 800)
         assertSame(surface, display.surface)
-        assertTrue(textureView().isOpaque)
+        assertPreviewFills(400, 800)
     }
 
     @Test
@@ -116,21 +115,16 @@ class MirrorServiceTest {
         assertOutput(display, 800, 400)
         assertSame(original, textureView().surfaceTexture)
         assertSame(firstSurface, display.surface)
-        assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
-        // Equal 100 px source distances start out as 50 px by 200 px in the view.
-        val points = floatArrayOf(200f, 400f, 250f, 400f, 200f, 600f)
-        textureView().getTransform(Matrix()).mapPoints(points)
-        assertEquals(50f, kotlin.math.abs(points[2] - points[0]), 0.01f)
-        assertEquals(50f, kotlin.math.abs(points[5] - points[1]), 0.01f)
+        assertPreviewFills(400, 800)
         // A portrait-locked overlay does not have to rotate with the captured app.
         layout(400, 800)
         assertOutput(display, 800, 400)
         projection.resize(400, 800)
         assertOutput(display, 400, 800)
-        assertEquals(Rect(0, 0, 400, 800), textureView().clipBounds)
+        assertPreviewFills(400, 800)
         projection.resize(800, 400)
         assertOutput(display, 800, 400)
-        assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
+        assertPreviewFills(400, 800)
         assertEquals(1, manager.projections.size)
         assertEquals(1, projection.displays.size)
         assertFalse(shadowOf(service).isStoppedBySelf)
@@ -148,14 +142,24 @@ class MirrorServiceTest {
         layout(380, 760)
         assertSame(beforeLayout, display.surface)
         assertOutput(display, 400, 800)
+        assertPreviewFills(380, 760)
         layout(780, 360)
         assertOutput(display, 400, 800)
-        assertEquals(Rect(300, 0, 480, 360), textureView().clipBounds)
+        assertPreviewFills(780, 360)
         projection.resize(800, 400)
         assertOutput(display, 800, 400)
-        assertEquals(Rect(30, 0, 750, 360), textureView().clipBounds)
+        assertPreviewFills(780, 360)
         assertSame(beforeLayout, display.surface)
         assertEquals(1, projection.displays.size)
+    }
+
+    @Test
+    fun croppedOverlayReceivesInsetsForTheFullDisplay() {
+        UserSettings.removeSystemBars.value = true
+        start()
+        val params = overlay().layoutParams as WindowManager.LayoutParams
+        assertEquals(0, params.fitInsetsTypes)
+        assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, params.layoutInDisplayCutoutMode)
     }
 
     @Test
@@ -281,6 +285,16 @@ class MirrorServiceTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
+    private fun assertPreviewFills(width: Int, height: Int) {
+        val texture = textureView()
+        val bounds = Rect(0, 0, width, height)
+        val image = RectF(bounds)
+        texture.getTransform(Matrix()).mapRect(image)
+        assertEquals(RectF(bounds), image)
+        assertEquals(bounds, texture.clipBounds)
+        assertTrue(texture.isOpaque)
+    }
+
     @Suppress("DEPRECATION")
     private fun assertOutput(display: VirtualDisplay, w: Int, h: Int) {
         val texture = textureView().surfaceTexture!!
@@ -345,6 +359,11 @@ class MirrorServiceTest {
 
         fun resize(w: Int, h: Int) {
             handler.post { callback.onCapturedContentResize(w, h) }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        fun setVisibility(visible: Boolean) {
+            handler.post { callback.onCapturedContentVisibilityChanged(visible) }
             shadowOf(Looper.getMainLooper()).idle()
         }
 

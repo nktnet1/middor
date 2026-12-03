@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Insets
 import android.graphics.Matrix
 import android.graphics.Rect
-import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
@@ -22,7 +21,8 @@ object MirrorUtils {
         resultCode: Int,
         data: Intent,
         onStop: () -> Unit,
-        onResize: (width: Int, height: Int) -> Unit
+        onResize: (width: Int, height: Int) -> Unit,
+        onVisibilityChanged: (visible: Boolean) -> Unit
     ): MediaProjection? {
         val mpm = context.getSystemService(
             Context.MEDIA_PROJECTION_SERVICE
@@ -36,6 +36,10 @@ object MirrorUtils {
 
                 override fun onCapturedContentResize(width: Int, height: Int) {
                     onResize(width, height)
+                }
+
+                override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                    onVisibilityChanged(isVisible)
                 }
             }, Handler(Looper.getMainLooper()))
         }
@@ -61,6 +65,51 @@ object MirrorUtils {
         )
     }
 
+    internal fun insetsWithinWindow(display: Rect, window: Rect, insets: Insets): Insets = Insets.of(
+        remainingInset(insets.left, window.left - display.left, window.width()),
+        remainingInset(insets.top, window.top - display.top, window.height()),
+        remainingInset(insets.right, display.right - window.right, window.width()),
+        remainingInset(insets.bottom, display.bottom - window.bottom, window.height())
+    )
+
+    private fun remainingInset(inset: Int, offset: Int, extent: Int): Int =
+        (inset - offset.coerceAtLeast(0)).coerceIn(0, extent)
+
+    internal fun captureCrop(
+        display: Rect,
+        capture: Size,
+        reserved: Insets,
+        possibleExclusions: List<Insets>
+    ): Insets {
+        if (reserved == Insets.NONE || capture.width <= 0 || capture.height <= 0) return Insets.NONE
+        val horizontal = excludedEdges(
+            display.width() - capture.width,
+            possibleExclusions.map { it.left }, possibleExclusions.map { it.right }
+        ) ?: return Insets.NONE
+        val vertical = excludedEdges(
+            display.height() - capture.height,
+            possibleExclusions.map { it.top }, possibleExclusions.map { it.bottom }
+        ) ?: return Insets.NONE
+        val crop = Insets.of(
+            (reserved.left - horizontal.first).coerceAtLeast(0),
+            (reserved.top - vertical.first).coerceAtLeast(0),
+            (reserved.right - horizontal.second).coerceAtLeast(0),
+            (reserved.bottom - vertical.second).coerceAtLeast(0)
+        )
+        return crop.takeIf {
+            it.left + it.right < capture.width && it.top + it.bottom < capture.height
+        } ?: Insets.NONE
+    }
+
+    private fun excludedEdges(missing: Int, leading: List<Int>, trailing: List<Int>): Pair<Int, Int>? {
+        if (missing == 0) return 0 to 0
+        if (missing < 0) return null
+        val matching = (leading + 0).filter { missing - it == 0 || missing - it in trailing }
+        if (matching.isEmpty()) return null
+        // When more than one edge explains the size, preserve any pixels that may still be content.
+        return matching.max() to (missing - matching.min())
+    }
+
     internal fun updatePreview(
         texture: TextureView,
         view: Size,
@@ -69,13 +118,8 @@ object MirrorUtils {
         flip: Boolean,
         rotate: Boolean
     ) {
-        val fit = fitScale(view.width, view.height, capture.width, capture.height)
-        val left = (view.width - capture.width * fit) / 2f
-        val top = (view.height - capture.height * fit) / 2f
-        texture.isOpaque = left <= 0f && top <= 0f
-        texture.clipBounds = Rect().also {
-            RectF(left, top, view.width - left, view.height - top).roundOut(it)
-        }
+        texture.isOpaque = true
+        texture.clipBounds = Rect(0, 0, view.width, view.height)
         texture.setTransform(imageTransform(
             view.width, view.height, crop.top, crop.bottom, crop.left, crop.right,
             flip, rotate, capture.width, capture.height
@@ -97,20 +141,15 @@ object MirrorUtils {
     ): Matrix {
         val cropW = (captureWidth - cropLeft - cropRight).coerceAtLeast(1)
         val cropH = (captureHeight - cropTop - cropBottom).coerceAtLeast(1)
-        val zoom = maxOf(captureWidth.toFloat() / cropW, captureHeight.toFloat() / cropH)
-        val scale = fitScale(width, height, captureWidth, captureHeight) * zoom
         return Matrix().apply {
-            // TextureView first stretches the buffer to the view's full size.
-            setScale(captureWidth * scale / width, captureHeight * scale / height)
+            // TextureView stretches the entire buffer first. Map the usable capture to that view.
+            setScale(captureWidth.toFloat() / cropW, captureHeight.toFloat() / cropH)
             postTranslate(
-                -cropLeft * scale + (width - cropW * scale) / 2f,
-                -cropTop * scale + (height - cropH * scale) / 2f
+                -cropLeft * (width.toFloat() / cropW),
+                -cropTop * (height.toFloat() / cropH)
             )
             if (flip) postScale(-1f, 1f, width / 2f, height / 2f)
             if (rotate) postRotate(180f, width / 2f, height / 2f)
         }
     }
-
-    private fun fitScale(width: Int, height: Int, captureWidth: Int, captureHeight: Int) =
-        minOf(width.toFloat() / captureWidth, height.toFloat() / captureHeight)
 }
