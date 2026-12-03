@@ -17,6 +17,7 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.ImageButton
 import org.junit.After
@@ -151,6 +152,14 @@ class MirrorServiceTest {
         assertPreviewFills(780, 360)
         assertSame(beforeLayout, display.surface)
         assertEquals(1, projection.displays.size)
+    }
+
+    @Test
+    fun croppedOverlayFitsSystemBars() {
+        UserSettings.removeSystemBars.value = true
+        start()
+        val params = overlay().layoutParams as WindowManager.LayoutParams
+        assertEquals(WindowInsets.Type.systemBars(), params.fitInsetsTypes)
     }
 
     @Test

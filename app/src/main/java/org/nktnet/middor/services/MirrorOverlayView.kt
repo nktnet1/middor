@@ -10,10 +10,11 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
-import android.view.WindowManager
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import androidx.core.view.updateLayoutParams
 import org.nktnet.middor.R
 import org.nktnet.middor.config.UserSettings
 
@@ -36,9 +37,26 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
         addView(feedback, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         close.setOnClickListener { onClose() }
         val corner = UserSettings.closeButtonPosition.value.gravity
+        val removeSystemBars = UserSettings.removeSystemBars.value
+        val topMargin = if (removeSystemBars) CLOSE_MARGIN else 90
         addView(close, LayoutParams(120, 120, corner).apply {
-            setMargins(40, if (UserSettings.removeSystemBars.value) 40 else 90, 40, 40)
+            setMargins(CLOSE_MARGIN, topMargin, CLOSE_MARGIN, CLOSE_MARGIN)
         })
+        if (!removeSystemBars) {
+            val insetTypes = WindowInsets.Type.systemBars() and WindowInsets.Type.statusBars().inv()
+            setOnApplyWindowInsetsListener { _, insets ->
+                val bars = insets.getInsets(insetTypes)
+                close.updateLayoutParams<LayoutParams> {
+                    setMargins(
+                        CLOSE_MARGIN + bars.left,
+                        topMargin + bars.top,
+                        CLOSE_MARGIN + bars.right,
+                        CLOSE_MARGIN + bars.bottom
+                    )
+                }
+                insets
+            }
+        }
         // View-only mode must consume touches instead of sending them to the hidden app.
         setOnTouchListener { view, event ->
             if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
@@ -70,6 +88,8 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
     fun clearTouch() = feedback.clearTouch()
 
     companion object {
+        private const val CLOSE_MARGIN = 40
+
         fun layoutParams(type: Int, touchable: Boolean) = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -86,6 +106,7 @@ internal class MirrorOverlayView(context: Context) : FrameLayout(context) {
             if (!UserSettings.removeSystemBars.value) {
                 flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                fitInsetsTypes = 0
             }
         }
     }

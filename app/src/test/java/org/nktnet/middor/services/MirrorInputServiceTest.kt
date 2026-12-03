@@ -26,6 +26,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -106,6 +107,7 @@ class MirrorInputServiceTest {
         assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, params.type)
         assertEquals(PixelFormat.OPAQUE, params.format)
         assertEquals(1f, params.alpha, 0f)
+        assertEquals(0, params.fitInsetsTypes)
         assertEquals(Color.BLACK, (overlay.background as ColorDrawable).color)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED != 0)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
@@ -118,6 +120,39 @@ class MirrorInputServiceTest {
         finish(replay)
         assertEquals(listOf(overlay), windows.views)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun systemBarInsetsMoveTheCloseButtonAndKeepVideoAtTheWindowEdges() {
+        UserSettings.closeButtonPosition.value = CloseButtonPosition.BOTTOM_RIGHT
+        showMirror()
+        val close = overlay.getChildAt(2) as ImageButton
+        val navigationBars = WindowInsets.Type.navigationBars()
+        val systemOverlays = WindowInsets.Type.systemOverlays()
+
+        overlay.dispatchApplyWindowInsets(WindowInsets.Builder()
+            .setInsets(navigationBars, Insets.of(0, 0, 0, 100))
+            .setVisible(navigationBars, true)
+            .build())
+        layoutOverlay()
+        assertEquals(470, texture.bottom)
+        assertEquals(330, close.bottom)
+        assertEquals(280, close.right)
+
+        overlay.dispatchApplyWindowInsets(WindowInsets.Builder()
+            .setInsets(navigationBars, Insets.of(0, 0, 72, 0))
+            .setInsets(systemOverlays, Insets.of(0, 0, 0, 40))
+            .setVisible(navigationBars, true)
+            .setVisible(systemOverlays, true)
+            .build())
+        layoutOverlay()
+        assertEquals(470, texture.bottom)
+        assertEquals(320, texture.right)
+        assertEquals(390, close.bottom)
+        assertEquals(208, close.right)
+        tap(150f, 355f)
+        assertEquals(1, closeCount)
     }
 
     @Test
@@ -637,6 +672,7 @@ class MirrorInputServiceTest {
             assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, params.type)
             assertEquals(PixelFormat.OPAQUE, params.format)
             assertEquals(1f, params.alpha, 0f)
+            assertEquals(0, params.fitInsetsTypes)
             assertEquals(Color.BLACK, (viewOnly.background as ColorDrawable).color)
             assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 80f, 180f, 0)
