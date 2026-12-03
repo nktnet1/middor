@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.util.Log
 import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
@@ -109,7 +110,23 @@ internal class MirrorOverlayView(
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        Log.d(TAG, "Overlay configuration orientation=${newConfig.orientation} rotation=${display?.rotation}")
         refreshInsets()
+    }
+
+    fun setPreviewVisible(windowManager: WindowManager, visible: Boolean) {
+        val params = layoutParams as WindowManager.LayoutParams
+        val alpha = if (visible) 1f else 0f
+        if (params.alpha == alpha) return
+        params.alpha = alpha
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        params.flags = if (visible && params.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+            params.flags and flag.inv()
+        } else {
+            params.flags or flag
+        }
+        windowManager.updateViewLayout(this, params)
+        Log.d(TAG, "Preview visible=$visible type=${params.type}")
     }
 
     fun updateCaptureGeometry(view: Size, capture: Size) {
@@ -223,6 +240,7 @@ internal class MirrorOverlayView(
 
     fun containsInput(rawX: Float, rawY: Float): Boolean {
         if (!isShown || windowVisibility != VISIBLE) return false
+        if ((layoutParams as? WindowManager.LayoutParams)?.alpha == 0f) return false
         val location = IntArray(2)
         getLocationOnScreen(location)
         val x = rawX - location[0]
@@ -241,18 +259,20 @@ internal class MirrorOverlayView(
     fun clearTouch() = feedback.clearTouch()
 
     companion object {
+        private const val TAG = "MirrorOverlay"
         private const val CLOSE_MARGIN = 40
 
-        fun layoutParams(type: Int, touchable: Boolean) = WindowManager.LayoutParams(
+        fun layoutParams(type: Int) = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            alpha = 1f
+            // Keep the TextureView attached and let touches pass while waiting for a frame.
+            alpha = 0f
             gravity = Gravity.TOP
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,21 +23,20 @@ class ScreenCaptureManager(
         ) { result ->
             val data = result.data
             if (result.resultCode == Activity.RESULT_OK && data != null) {
+                Log.d(TAG, "Screen sharing approved")
                 try {
                     onCaptureResult(result.resultCode, data)
-                } catch (_: RuntimeException) {
-                    MirrorInputService.connected?.releasePreparedInput()
+                } catch (e: RuntimeException) {
+                    Log.e(TAG, "Unable to start mirror service", e)
                     ToastManager.show(activity, activity.getString(R.string.mirror_capture_error))
                 }
             } else {
-                MirrorInputService.connected?.releasePreparedInput()
+                Log.d(TAG, "Screen sharing ended without approval")
             }
         }
 
     fun requestCapture() {
-        if (UserSettings.touchControls.value &&
-            MirrorInputService.connected?.prepareInput() != true
-        ) {
+        if (UserSettings.touchControls.value && MirrorInputService.connected == null) {
             ToastManager.show(
                 activity, activity.getString(R.string.settings_accessibility_not_connected)
             )
@@ -46,13 +46,14 @@ class ScreenCaptureManager(
             val mpm = activity.getSystemService(
                 Context.MEDIA_PROJECTION_SERVICE
             ) as MediaProjectionManager
+            Log.d(TAG, "Opening the screen sharing picker")
             launcher.launch(
                 mpm.createScreenCaptureIntent(
                     MediaProjectionConfig.createConfigForUserChoice()
                 )
             )
         } catch (e: Exception) {
-            MirrorInputService.connected?.releasePreparedInput()
+            Log.e(TAG, "Unable to open the screen sharing picker", e)
             ToastManager.show(
                 activity,
                 activity.getString(
@@ -61,5 +62,9 @@ class ScreenCaptureManager(
                 )
             )
         }
+    }
+
+    private companion object {
+        const val TAG = "ScreenCaptureManager"
     }
 }

@@ -151,10 +151,17 @@ class MirrorCaptureSessionTest {
 
     @Test
     fun zeroSizedInitialLayoutWaitsForUsableDimensions() {
-        available(0, 0)
+        val output = available(0, 0)
         assertTrue(displays.isEmpty())
         session.onCapturedContentResize(800, 400)
         assertSize(800, 400)
+        val buffer: BufferSizeShadow = Shadow.extract(output)
+        buffer.frameTimestamp = 1L
+        advance(Duration.ofMillis(50))
+        assertNull(session.activeCaptureSize)
+        layout(800, 400)
+        advance(Duration.ofMillis(50))
+        assertEquals(Size(800, 400), session.activeCaptureSize)
     }
 
     @Test
