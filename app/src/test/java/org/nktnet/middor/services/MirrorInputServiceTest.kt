@@ -38,6 +38,8 @@ import java.util.concurrent.Executor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -65,7 +67,8 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
     MirrorInputServiceTest.TouchControllerShadow::class,
     MirrorInputServiceTest.InputServiceShadow::class,
     MirrorServiceTest.ProjectionManagerShadow::class,
-    MirrorServiceTest.ProjectionShadow::class
+    MirrorServiceTest.ProjectionShadow::class,
+    MirrorCaptureSessionTest.BufferSizeShadow::class
 ])
 class MirrorInputServiceTest {
     private val controller = Robolectric.buildService(MirrorInputService::class.java)
@@ -419,6 +422,15 @@ class MirrorInputServiceTest {
     }
 
     @Test
+    fun touchPassesThroughWhenTheOverlayWindowIsHidden() {
+        overlay.visibility = View.INVISIBLE
+        tap()
+        idle()
+        assertEquals(1, touch.delegations)
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+    }
+
+    @Test
     fun resizeDiscardsRecordedGestureAndSuppressesAnOldContinuation() = withProjection { _, projection ->
         projection.resize(320, 470)
         projection.setVisibility(true)
@@ -442,6 +454,39 @@ class MirrorInputServiceTest {
         projection.resize(320, 235)
         start.callback().onCompleted(start.description())
         assertEquals(1, shadowOf(service).gesturesDispatched.size)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun touchReplayResumesOnlyAfterTheNewPreviewHasAFrame() = withProjection { _, projection ->
+        projection.resize(320, 470)
+        projection.setVisibility(true)
+        val oldPreview = texture
+        setScreenSize(470, 320)
+        projection.resize(470, 320)
+        assertNotSame(oldPreview, overlay.texture)
+        layoutOverlay(width = 470, height = 320)
+        texture = overlay.texture
+        val output = SurfaceTexture(false)
+        try {
+            texture.setSurfaceTexture(output)
+            texture.surfaceTextureListener!!.onSurfaceTextureAvailable(output, texture.width, texture.height)
+            tap(80f, 180f)
+            idle()
+            assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+
+            markFrameReady(output)
+            tap(80f, 180f)
+            idle()
+            val replay = acknowledgeReplay()
+            val bounds = RectF()
+            replay.description().getStroke(0).path.computeBounds(bounds, true)
+            assertEquals(390f, bounds.left, 0.01f)
+            assertEquals(180f, bounds.top, 0.01f)
+            finish(replay)
+        } finally {
+            output.release()
+        }
     }
 
     @Test
@@ -798,6 +843,53 @@ class MirrorInputServiceTest {
     }
 
     @Test
+    fun rejectedProjectionReleasesTouchInterceptionPreparedByThePicker() {
+        service.hideMirror()
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
+        assertTrue(service.prepareInput())
+        val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
+        val mirror = mirrorController.get()
+        try {
+            val intent = startIntent(mirror).putExtra(
+                MirrorService.EXTRA_RESULT_CODE, Activity.RESULT_CANCELED
+            )
+            mirror.onStartCommand(intent, 0, 1)
+            assertTrue(shadowOf(mirror).isStoppedBySelf)
+            assertTrue(windows.views.isEmpty())
+            assertNull(touch.callback)
+            assertEquals(0, service.serviceInfo.flags and
+                AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
+        } finally {
+            mirrorController.destroy()
+        }
+    }
+
+    @Test
+    fun mirrorWithoutAPreviewStopsAndReleasesTouchInterception() {
+        service.hideMirror()
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
+        assertTrue(service.prepareInput())
+        val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
+        val mirror = mirrorController.get()
+        try {
+            mirror.onStartCommand(startIntent(mirror), 0, 1)
+            val window = windows.views.filterIsInstance<MirrorOverlayView>().single()
+            val startingPreview = window.texture
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+            assertFalse(shadowOf(mirror).isStoppedBySelf)
+            assertNotSame(startingPreview, window.texture)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
+            assertTrue(shadowOf(mirror).isStoppedBySelf)
+        } finally {
+            mirrorController.destroy()
+        }
+        assertTrue(windows.views.isEmpty())
+        assertNull(touch.callback)
+        assertEquals(0, service.serviceInfo.flags and
+            AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
+    }
+
+    @Test
     fun viewOnlyModeStaysOpaqueAndBlocksTheHiddenAppWithoutAccessibility() {
         service.hideMirror()
         assertTrue(MirrorInputService.connected == null)
@@ -908,7 +1000,9 @@ class MirrorInputServiceTest {
             overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
             layoutOverlay()
             texture = overlay.getChildAt(0) as TextureView
+            texture.setSurfaceTexture(output)
             texture.surfaceTextureListener!!.onSurfaceTextureAvailable(output, texture.width, texture.height)
+            markFrameReady(output)
             val projection = projectionManager(mirror).projections.single()
             assertEquals(1, projection.displays.size)
             run(mirror, projection)
@@ -916,6 +1010,12 @@ class MirrorInputServiceTest {
             mirrorController.destroy()
             output.release()
         }
+    }
+
+    private fun markFrameReady(output: SurfaceTexture) {
+        val buffer: MirrorCaptureSessionTest.BufferSizeShadow = Shadow.extract(output)
+        buffer.frameTimestamp = 1L
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
     }
 
     private fun layoutOverlay(

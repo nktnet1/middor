@@ -47,11 +47,16 @@ class MirrorService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START_OVERLAY -> {
-                startForeground(
-                    1,
-                    CustomNotificationManager.buildNotification(this),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
+                try {
+                    startForeground(
+                        1,
+                        CustomNotificationManager.buildNotification(this),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    )
+                } catch (e: RuntimeException) {
+                    stopForCaptureFailure(e)
+                    return START_NOT_STICKY
+                }
 
                 val resultCode = intent.getIntExtra(
                     EXTRA_RESULT_CODE, Activity.RESULT_CANCELED
@@ -59,6 +64,7 @@ class MirrorService : Service() {
                 val data = intent.getParcelableExtra(
                     EXTRA_RESULT_INTENT, Intent::class.java
                 ) ?: run {
+                    MirrorInputService.connected?.releasePreparedInput()
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -80,6 +86,8 @@ class MirrorService : Service() {
             stopSelf()
             return
         }
+        inputService = accessibility.takeIf { touchControls }
+        if (!touchControls) accessibility?.releasePreparedInput()
 
         val overlay = MirrorOverlayView(
             if (touchControls) checkNotNull(accessibility) else this,
@@ -95,27 +103,31 @@ class MirrorService : Service() {
                 }
             },
             onGeometryChanged = overlay::updateCaptureGeometry,
-            onFailure = {
-                Log.e(TAG, "Unable to configure mirror capture surface", it)
-                stopSelf()
-            }
+            replacePreview = overlay::replacePreview,
+            onFailure = ::stopForCaptureFailure
         )
         overlay.texture.surfaceTextureListener = capture
         captureSession = capture
-        projection = MirrorUtils.obtainProjection(
-            context = this,
-            resultCode = resultCode,
-            data = data,
-            onStop = { if (captureSession === capture) stopSelf() },
-            onResize = capture::onCapturedContentResize,
-            onVisibilityChanged = { visible ->
-                if (captureSession === capture && captureVisible != visible) {
-                    captureVisible = visible
-                    inputService?.invalidateTouchTarget()
+        try {
+            projection = MirrorUtils.obtainProjection(
+                context = this,
+                resultCode = resultCode,
+                data = data,
+                onStop = { if (captureSession === capture) stopSelf() },
+                onResize = capture::onCapturedContentResize,
+                onVisibilityChanged = { visible ->
+                    if (captureSession === capture && captureVisible != visible) {
+                        captureVisible = visible
+                        inputService?.invalidateTouchTarget()
+                    }
                 }
-            }
-        )
+            )
+        } catch (e: RuntimeException) {
+            stopForCaptureFailure(e)
+            return
+        }
         if (projection == null) {
+            inputService?.releasePreparedInput()
             stopSelf()
             return
         }
@@ -136,10 +148,16 @@ class MirrorService : Service() {
         } else if (accessibility?.showMirror(overlay) {
             capture.activeCaptureSize.takeIf { captureVisible }
         } == true) {
-            inputService = accessibility
             return
         }
         ToastManager.show(this, getString(R.string.settings_accessibility_overlay_error))
+        stopSelf()
+    }
+
+    private fun stopForCaptureFailure(error: RuntimeException) {
+        Log.e(TAG, "Unable to show mirror capture", error)
+        MirrorInputService.connected?.releasePreparedInput()
+        ToastManager.show(this, getString(R.string.mirror_capture_error))
         stopSelf()
     }
 

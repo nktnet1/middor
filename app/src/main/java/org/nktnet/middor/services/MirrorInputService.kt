@@ -15,6 +15,7 @@ import android.util.Size
 import android.view.Display
 import android.view.MotionEvent
 import android.view.TextureView
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -156,6 +157,10 @@ class MirrorInputService : AccessibilityService() {
         touchController = null
     }
 
+    internal fun releasePreparedInput() {
+        if (mirror == null) releaseInput()
+    }
+
     /** Physical input is intercepted upstream; the video window stays untouchable. */
     internal fun showMirror(overlay: MirrorOverlayView, visibleCaptureSize: () -> Size?): Boolean {
         removeMirror()
@@ -166,14 +171,13 @@ class MirrorInputService : AccessibilityService() {
             return false
         }
         return try {
-            val texture = overlay.texture
             val controller = touchController ?: return false
             lateinit var active: MirrorTouchSession
-            val recorder = MirrorTouchController(texture, overlay, overlay::closeMirror) { active.enqueue(it) }
+            val recorder = MirrorTouchController(overlay, overlay::closeMirror) { active.enqueue(it) }
             active = MirrorTouchSession(
                 recorder,
                 overlay::containsInput,
-                { fullScreenTarget(texture, visibleCaptureSize()) },
+                { fullScreenTarget(overlay.texture, visibleCaptureSize()) },
                 controller::requestDelegating,
                 { gesture, callback -> dispatchGesture(gesture, callback, handler) },
                 ::stopForInputFailure
@@ -198,6 +202,7 @@ class MirrorInputService : AccessibilityService() {
 
     private fun fullScreenTarget(texture: TextureView, capture: Size?): MirrorTouchSession.Target? {
         if (capture == null || texture.width <= 0 || texture.height <= 0) return null
+        if (!texture.isShown || texture.windowVisibility != View.VISIBLE) return null
         val display = texture.display ?: return null
         if (display.displayId != Display.DEFAULT_DISPLAY) return null
         val screen = Point().also { display.getRealSize(it) }

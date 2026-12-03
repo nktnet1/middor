@@ -43,7 +43,8 @@ internal class MirrorOverlayView(
         val captureExclusions: List<Insets>
     )
 
-    val texture = TextureView(context)
+    var texture = createPreview()
+        private set
     private val removeSystemBars = UserSettings.removeSystemBars.value
     private val flip = UserSettings.flipHorizontally.value
     private val rotate = UserSettings.rotate180.value
@@ -116,6 +117,17 @@ internal class MirrorOverlayView(
         captureSize = capture
         updatePreview()
     }
+
+    fun replacePreview() {
+        val previous = texture
+        texture = createPreview().apply { surfaceTextureListener = previous.surfaceTextureListener }
+        viewSize = Size(0, 0)
+        removeView(previous)
+        addView(texture, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        onPreviewChanged()
+    }
+
+    private fun createPreview() = TextureView(context).apply { isOpaque = false }
 
     private fun refreshInsets() {
         // Display metrics also include bars below accessibility overlays in the window stack.
@@ -210,6 +222,7 @@ internal class MirrorOverlayView(
     }
 
     fun containsInput(rawX: Float, rawY: Float): Boolean {
+        if (!isShown || windowVisibility != VISIBLE) return false
         val location = IntArray(2)
         getLocationOnScreen(location)
         val x = rawX - location[0]

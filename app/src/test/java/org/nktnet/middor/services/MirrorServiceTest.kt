@@ -112,17 +112,21 @@ class MirrorServiceTest {
         val firstSurface = display.surface
 
         projection.resize(800, 400)
+        assertNull(display.surface)
+        val rotated = available(400, 800)
         assertOutput(display, 800, 400)
-        assertSame(original, textureView().surfaceTexture)
-        assertSame(firstSurface, display.surface)
+        assertNotSame(original, rotated)
+        assertFalse(firstSurface.isValid)
         assertPreviewFills(400, 800)
         // A portrait-locked overlay does not have to rotate with the captured app.
         layout(400, 800)
         assertOutput(display, 800, 400)
         projection.resize(400, 800)
+        available(400, 800)
         assertOutput(display, 400, 800)
         assertPreviewFills(400, 800)
         projection.resize(800, 400)
+        available(400, 800)
         assertOutput(display, 800, 400)
         assertPreviewFills(400, 800)
         assertEquals(1, manager.projections.size)
@@ -131,25 +135,26 @@ class MirrorServiceTest {
     }
 
     @Test
-    fun rotationInEitherCallbackOrderUpdatesTheCaptureOnTheSameSurface() {
+    fun rotationInEitherCallbackOrderAttachesTheNewSurfaceToTheSameDisplay() {
         val projection = start()
         projection.resize(800, 400)
         available(800, 400)
         val display = projection.displays.single()
         assertOutput(display, 800, 400)
         projection.resize(400, 800)
+        available(380, 760)
         val beforeLayout = display.surface
         layout(380, 760)
         assertSame(beforeLayout, display.surface)
         assertOutput(display, 400, 800)
         assertPreviewFills(380, 760)
         layout(780, 360)
-        assertOutput(display, 400, 800)
-        assertPreviewFills(780, 360)
         projection.resize(800, 400)
+        assertNull(display.surface)
+        assertFalse(beforeLayout.isValid)
+        available(780, 360)
         assertOutput(display, 800, 400)
         assertPreviewFills(780, 360)
-        assertSame(beforeLayout, display.surface)
         assertEquals(1, projection.displays.size)
     }
 
@@ -232,11 +237,14 @@ class MirrorServiceTest {
     fun closeButtonStillStopsTheServiceAfterRotation() {
         val projection = start()
         available(400, 800)
-        projection.resize(800, 400)
-        assertOutput(projection.displays.single(), 800, 400)
-        val overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
-        val button = (0 until overlay.childCount).map(overlay::getChildAt)
+        val window = overlay()
+        val button = (0 until window.childCount).map(window::getChildAt)
             .filterIsInstance<ImageButton>().single()
+        projection.resize(800, 400)
+        available(800, 400)
+        assertOutput(projection.displays.single(), 800, 400)
+        assertSame(window, overlay())
+        assertSame(window, button.parent)
         assertTrue(button.performClick())
         assertTrue(shadowOf(service).isStoppedBySelf)
     }
@@ -292,7 +300,7 @@ class MirrorServiceTest {
         texture.getTransform(Matrix()).mapRect(image)
         assertEquals(RectF(bounds), image)
         assertEquals(bounds, texture.clipBounds)
-        assertTrue(texture.isOpaque)
+        assertFalse(texture.isOpaque)
     }
 
     @Suppress("DEPRECATION")

@@ -22,9 +22,14 @@ class ScreenCaptureManager(
         ) { result ->
             val data = result.data
             if (result.resultCode == Activity.RESULT_OK && data != null) {
-                onCaptureResult(result.resultCode, data)
+                try {
+                    onCaptureResult(result.resultCode, data)
+                } catch (_: RuntimeException) {
+                    MirrorInputService.connected?.releasePreparedInput()
+                    ToastManager.show(activity, activity.getString(R.string.mirror_capture_error))
+                }
             } else {
-                MirrorInputService.connected?.releaseInput()
+                MirrorInputService.connected?.releasePreparedInput()
             }
         }
 
@@ -47,7 +52,7 @@ class ScreenCaptureManager(
                 )
             )
         } catch (e: Exception) {
-            MirrorInputService.connected?.releaseInput()
+            MirrorInputService.connected?.releasePreparedInput()
             ToastManager.show(
                 activity,
                 activity.getString(
