@@ -65,6 +65,51 @@ object MirrorUtils {
         )
     }
 
+    internal fun insetsWithinWindow(display: Rect, window: Rect, insets: Insets): Insets = Insets.of(
+        remainingInset(insets.left, window.left - display.left, window.width()),
+        remainingInset(insets.top, window.top - display.top, window.height()),
+        remainingInset(insets.right, display.right - window.right, window.width()),
+        remainingInset(insets.bottom, display.bottom - window.bottom, window.height())
+    )
+
+    private fun remainingInset(inset: Int, offset: Int, extent: Int): Int =
+        (inset - offset.coerceAtLeast(0)).coerceIn(0, extent)
+
+    internal fun captureCrop(
+        display: Rect,
+        capture: Size,
+        reserved: Insets,
+        possibleExclusions: List<Insets>
+    ): Insets {
+        if (reserved == Insets.NONE || capture.width <= 0 || capture.height <= 0) return Insets.NONE
+        val horizontal = excludedEdges(
+            display.width() - capture.width,
+            possibleExclusions.map { it.left }, possibleExclusions.map { it.right }
+        ) ?: return Insets.NONE
+        val vertical = excludedEdges(
+            display.height() - capture.height,
+            possibleExclusions.map { it.top }, possibleExclusions.map { it.bottom }
+        ) ?: return Insets.NONE
+        val crop = Insets.of(
+            (reserved.left - horizontal.first).coerceAtLeast(0),
+            (reserved.top - vertical.first).coerceAtLeast(0),
+            (reserved.right - horizontal.second).coerceAtLeast(0),
+            (reserved.bottom - vertical.second).coerceAtLeast(0)
+        )
+        return crop.takeIf {
+            it.left + it.right < capture.width && it.top + it.bottom < capture.height
+        } ?: Insets.NONE
+    }
+
+    private fun excludedEdges(missing: Int, leading: List<Int>, trailing: List<Int>): Pair<Int, Int>? {
+        if (missing == 0) return 0 to 0
+        if (missing < 0) return null
+        val matching = (leading + 0).filter { missing - it == 0 || missing - it in trailing }
+        if (matching.isEmpty()) return null
+        // When more than one edge explains the size, preserve any pixels that may still be content.
+        return matching.max() to (missing - matching.min())
+    }
+
     internal fun updatePreview(
         texture: TextureView,
         view: Size,

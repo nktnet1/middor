@@ -40,7 +40,7 @@
     <string name="settings_close_position_info">Places the close button in the selected corner,
         unaffected by flipping or rotation. Restart to apply.</string>
     <string name="settings_remove_system_bars_info">Fits the mirror between the current system
-        bars and crops those edges from full-screen captures. Restart after changing this setting.</string>
+        bars. Restart after changing this setting.</string>
     <string name="settings_start_delay_info">Delays the screen-sharing picker after Start or
         Start on Launch.</string>
     <string name="settings_corner_top_right">Top right</string>

@@ -148,6 +148,14 @@ class MirrorCoordinateMapperTest {
     }
 
     @Test
+    fun ambiguousCaptureEdgesKeepTheirPixels() {
+        val bars = Insets.of(50, 20, 0, 0)
+        val cutout = Insets.of(0, 0, 50, 0)
+        val crop = MirrorUtils.captureCrop(Rect(0, 0, 470, 320), Size(420, 320), bars, listOf(bars, cutout))
+        assertEquals(Insets.of(0, 20, 0, 0), crop)
+    }
+
+    @Test
     fun clampsDragsToTheUntransformedSourceBounds() {
         texture.scaleX = -1f
         assertMaps(-50f, -30f, 399f, 0f)

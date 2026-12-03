@@ -22,6 +22,5 @@
         default), tap duration, and the close-button corner are adjustable in Settings. Restart
         the mirror after changing settings.</string>
     <string name="help_remove_system_bars">2. Remove System Bars fits the mirror between the
-        current system bars and crops the same edges from full-screen captures. The layout
-        follows device rotation while mirroring.</string>
+        current system bars. The layout and matching crop follow device rotation while mirroring.</string>
 </resources>
