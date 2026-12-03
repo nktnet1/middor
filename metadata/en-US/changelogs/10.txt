@@ -1,0 +1,5 @@
+## Changes
+
+- fix: keep the mirror running when switching between portrait and landscape
+- fix: fill the available screen without extra bottom padding
+- fix: align taps and gestures with the mirrored image
