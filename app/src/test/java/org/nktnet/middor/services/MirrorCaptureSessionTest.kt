@@ -11,7 +11,6 @@ import android.view.TextureView
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -39,7 +38,6 @@ class MirrorCaptureSessionTest {
     private val failures = mutableListOf<RuntimeException>()
     private var density = 320
     private val session = MirrorCaptureSession(
-        preview = preview,
         densityDpi = { density },
         createDisplay = { w, h, dpi, surface ->
             manager.createVirtualDisplay("mirror", w, h, dpi, surface, 0)
@@ -63,19 +61,18 @@ class MirrorCaptureSessionTest {
         assertSize(400, 800)
         val initial = display.surface
 
+        session.onCapturedContentResize(400, 760)
+        assertSize(400, 760)
+        assertSame(initial, display.surface)
+        assertSame(original, preview.surfaceTexture)
+
         session.onCapturedContentResize(800, 400)
         assertSize(800, 400)
-        assertNotSame(original, preview.surfaceTexture)
-        assertFalse(initial.isValid)
-        val landscape = display.surface
-        // TextureView also requests the view size while adopting a new producer.
-        preview.surfaceTexture!!.setDefaultBufferSize(780, 360)
-        assertSize(800, 400)
+        assertSame(original, preview.surfaceTexture)
+        assertSame(initial, display.surface)
         layout(780, 360)
         assertSize(800, 400)
-        assertSame(landscape, display.surface)
-        assertTrue(session.onSurfaceTextureDestroyed(original))
-        assertSame(landscape, display.surface)
+        assertSame(initial, display.surface)
 
         session.onCapturedContentResize(400, 800)
         layout(380, 760)
@@ -83,6 +80,7 @@ class MirrorCaptureSessionTest {
         session.onCapturedContentResize(800, 400)
         layout(780, 360)
         assertSize(800, 400)
+        assertSame(initial, display.surface)
         assertSame(display, displays.single())
     }
 
@@ -194,7 +192,6 @@ class MirrorCaptureSessionTest {
     fun failedCreationReleasesTheSurfaceAndDoesNotTryTheProjectionAgain() {
         val attempted = mutableListOf<Surface>()
         val failed = MirrorCaptureSession(
-            preview = preview,
             densityDpi = { density },
             createDisplay = { _, _, _, surface ->
                 attempted.add(surface)

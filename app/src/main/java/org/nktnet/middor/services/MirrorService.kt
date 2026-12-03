@@ -94,11 +94,10 @@ class MirrorService : Service() {
             return
         }
 
-        val textureView = TextureView(this).apply { isOpaque = false }
+        val textureView = TextureView(this)
         val flip = UserSettings.flipHorizontally.value
         val rotate = UserSettings.rotate180.value
         val capture = MirrorCaptureSession(
-            preview = textureView,
             densityDpi = { resources.displayMetrics.densityDpi },
             createDisplay = { w, h, density, surface ->
                 projection?.let {

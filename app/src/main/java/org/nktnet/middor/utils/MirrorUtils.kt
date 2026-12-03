@@ -72,6 +72,7 @@ object MirrorUtils {
         val fit = fitScale(view.width, view.height, capture.width, capture.height)
         val left = (view.width - capture.width * fit) / 2f
         val top = (view.height - capture.height * fit) / 2f
+        texture.isOpaque = left <= 0f && top <= 0f
         texture.clipBounds = Rect().also {
             RectF(left, top, view.width - left, view.height - top).roundOut(it)
         }

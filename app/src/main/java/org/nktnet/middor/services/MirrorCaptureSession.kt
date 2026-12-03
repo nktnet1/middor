@@ -8,7 +8,6 @@ import android.view.TextureView
 
 /** Owns the single virtual display and its current output surface on the main thread. */
 internal class MirrorCaptureSession(
-    private val preview: TextureView,
     private val densityDpi: () -> Int,
     private val createDisplay: (Int, Int, Int, Surface) -> VirtualDisplay?,
     private val onGeometryChanged: (view: Size, capture: Size) -> Unit,
@@ -77,20 +76,15 @@ internal class MirrorCaptureSession(
         if (size.width <= 0 || size.height <= 0) return
         try {
             val density = densityDpi()
-            val outputTexture = if (surface != null && capturedSize != null && displaySize != size) {
-                // Give the compositor a fresh producer for the new capture size.
-                detachSurface()
-                replaceCaptureTexture(size).also { texture = it }
-            } else {
-                st.setDefaultBufferSize(size.width, size.height)
-                st
-            }
+            // The first capture resize can arrive before the first frame.
+            // Keep TextureView's producer attached until Android destroys or replaces it.
+            st.setDefaultBufferSize(size.width, size.height)
             val existing = display
             if (existing != null && (displaySize != size || displayDensity != density)) {
                 existing.resize(size.width, size.height, density)
             }
             if (surface == null) {
-                val output = Surface(outputTexture)
+                val output = Surface(st)
                 surface = output
                 if (existing == null) {
                     display = checkNotNull(
@@ -105,24 +99,6 @@ internal class MirrorCaptureSession(
             if (view.width > 0 && view.height > 0) onGeometryChanged(view, size)
         } catch (e: RuntimeException) {
             fail(e)
-        }
-    }
-
-    private fun replaceCaptureTexture(size: Size): SurfaceTexture {
-        val replacement = object : SurfaceTexture(false) {
-            // TextureView sets the buffer size again when adopting the texture and during layout.
-            override fun setDefaultBufferSize(width: Int, height: Int) {
-                super.setDefaultBufferSize(size.width, size.height)
-            }
-        }
-        try {
-            replacement.setDefaultBufferSize(size.width, size.height)
-            // TextureView takes ownership and releases the old texture here.
-            preview.setSurfaceTexture(replacement)
-            return replacement
-        } catch (e: RuntimeException) {
-            replacement.release()
-            throw e
         }
     }
 

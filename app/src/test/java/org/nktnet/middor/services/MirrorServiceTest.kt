@@ -81,6 +81,31 @@ class MirrorServiceTest {
     }
 
     @Test
+    fun initialCaptureSizeCorrectionKeepsTheStartingSurfaceAttached() {
+        val projection = start()
+        val texture = available(400, 800)
+        val display = projection.displays.single()
+        val surface = display.surface
+        assertOutput(display, 400, 800)
+        val initiallyOpaque = textureView().isOpaque
+
+        // Android reports the selected window's dimensions as capture begins.
+        projection.resize(400, 760)
+        assertOutput(display, 400, 760)
+        assertSame(texture, textureView().surfaceTexture)
+        assertSame(surface, display.surface)
+        assertTrue(initiallyOpaque)
+        assertEquals(Rect(0, 20, 400, 780), textureView().clipBounds)
+        assertFalse(textureView().isOpaque)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+
+        projection.resize(400, 800)
+        assertOutput(display, 400, 800)
+        assertSame(surface, display.surface)
+        assertTrue(textureView().isOpaque)
+    }
+
+    @Test
     fun portraitLockedOverlayFollowsCapturedAppRotationWithoutAnotherProjection() {
         val projection = start()
         val original = available(400, 800)
@@ -89,8 +114,8 @@ class MirrorServiceTest {
 
         projection.resize(800, 400)
         assertOutput(display, 800, 400)
-        assertNotSame(original, textureView().surfaceTexture)
-        assertFalse(firstSurface.isValid)
+        assertSame(original, textureView().surfaceTexture)
+        assertSame(firstSurface, display.surface)
         assertEquals(Rect(0, 300, 400, 500), textureView().clipBounds)
         // Equal 100 px source distances start out as 50 px by 200 px in the view.
         val points = floatArrayOf(200f, 400f, 250f, 400f, 200f, 600f)
@@ -112,7 +137,7 @@ class MirrorServiceTest {
     }
 
     @Test
-    fun rotationInEitherCallbackOrderUpdatesTheCaptureAndOnlyRebindsOnCaptureResize() {
+    fun rotationInEitherCallbackOrderUpdatesTheCaptureOnTheSameSurface() {
         val projection = start()
         projection.resize(800, 400)
         available(800, 400)
@@ -129,7 +154,7 @@ class MirrorServiceTest {
         projection.resize(800, 400)
         assertOutput(display, 800, 400)
         assertEquals(Rect(30, 0, 750, 360), textureView().clipBounds)
-        assertFalse(beforeLayout.isValid)
+        assertSame(beforeLayout, display.surface)
         assertEquals(1, projection.displays.size)
     }
 
