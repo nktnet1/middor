@@ -140,10 +140,11 @@ class MirrorCoordinateMapperTest {
         )
         val landscapeBounds = Rect(120, 500, 920, 900)
         val mapper = MirrorCoordinateMapper(texture, landscapeBounds)
-        assertFalse(mapper.containsImage(originX + 300f, originY + 299f))
+        assertFalse(mapper.containsImage(originX + 300f, originY - 1f))
+        assertTrue(mapper.containsImage(originX + 300f, originY + 1f))
         assertTrue(mapper.containsImage(originX + 300f, originY + 350f))
-        assertMaps(300f, 350f, 240f, 120f, landscapeBounds)
-        assertMaps(300f, 250f, 240f, 40f, landscapeBounds)
+        assertMaps(300f, 350f, 200f, 180f, landscapeBounds)
+        assertMaps(300f, -50f, 200f, 40f, landscapeBounds)
     }
 
     @Test

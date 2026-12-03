@@ -17,7 +17,6 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.ImageButton
 import org.junit.After
@@ -155,11 +154,12 @@ class MirrorServiceTest {
     }
 
     @Test
-    fun croppedOverlayFitsSystemBars() {
+    fun croppedOverlayReceivesInsetsForTheFullDisplay() {
         UserSettings.removeSystemBars.value = true
         start()
         val params = overlay().layoutParams as WindowManager.LayoutParams
-        assertEquals(WindowInsets.Type.systemBars(), params.fitInsetsTypes)
+        assertEquals(0, params.fitInsetsTypes)
+        assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, params.layoutInDisplayCutoutMode)
     }
 
     @Test

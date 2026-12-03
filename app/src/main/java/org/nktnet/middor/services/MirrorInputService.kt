@@ -157,11 +157,7 @@ class MirrorInputService : AccessibilityService() {
     }
 
     /** Physical input is intercepted upstream; the video window stays untouchable. */
-    fun showMirror(
-        texture: TextureView,
-        visibleCaptureSize: () -> Size?,
-        onClose: () -> Unit
-    ): Boolean {
+    internal fun showMirror(overlay: MirrorOverlayView, visibleCaptureSize: () -> Size?): Boolean {
         removeMirror()
         if (!prepareInput()) return false
         if (!accessibilityManager.isTouchExplorationEnabled) {
@@ -170,10 +166,10 @@ class MirrorInputService : AccessibilityService() {
             return false
         }
         return try {
-            val overlay = MirrorOverlayView(this).apply { setup(texture, onClose) }
+            val texture = overlay.texture
             val controller = touchController ?: return false
             lateinit var active: MirrorTouchSession
-            val recorder = MirrorTouchController(texture, overlay, onClose) { active.enqueue(it) }
+            val recorder = MirrorTouchController(texture, overlay, overlay::closeMirror) { active.enqueue(it) }
             active = MirrorTouchSession(
                 recorder,
                 overlay::containsInput,

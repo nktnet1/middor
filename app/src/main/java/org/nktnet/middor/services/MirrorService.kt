@@ -4,11 +4,9 @@ import android.app.Activity
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Insets
 import android.media.projection.MediaProjection
 import android.os.IBinder
 import android.util.Log
-import android.view.TextureView
 import android.view.WindowManager
 import androidx.core.graphics.toColorInt
 import org.nktnet.middor.R
@@ -34,10 +32,6 @@ class MirrorService : Service() {
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_INTENT = "extra_result_intent"
-        const val EXTRA_CROP_TOP = "extra_crop_top"
-        const val EXTRA_CROP_BOTTOM = "extra_crop_bottom"
-        const val EXTRA_CROP_LEFT = "extra_crop_left"
-        const val EXTRA_CROP_RIGHT = "extra_crop_right"
     }
 
     override fun onCreate() {
@@ -69,15 +63,7 @@ class MirrorService : Service() {
                     return START_NOT_STICKY
                 }
 
-                val crop = if (UserSettings.removeSystemBars.value) {
-                    Insets.of(
-                        intent.getIntExtra(EXTRA_CROP_LEFT, 0),
-                        intent.getIntExtra(EXTRA_CROP_TOP, 0),
-                        intent.getIntExtra(EXTRA_CROP_RIGHT, 0),
-                        intent.getIntExtra(EXTRA_CROP_BOTTOM, 0)
-                    )
-                } else Insets.NONE
-                startFullScreenOverlay(resultCode, data, crop)
+                startFullScreenOverlay(resultCode, data)
                 return START_NOT_STICKY
             }
             else -> Unit
@@ -85,18 +71,21 @@ class MirrorService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startFullScreenOverlay(resultCode: Int, data: Intent, crop: Insets) {
+    private fun startFullScreenOverlay(resultCode: Int, data: Intent) {
         if (captureSession != null) removeOverlay()
+        val touchControls = UserSettings.touchControls.value
         val accessibility = MirrorInputService.connected
-        if (UserSettings.touchControls.value && accessibility == null) {
+        if (touchControls && accessibility == null) {
             ToastManager.show(this, getString(R.string.settings_accessibility_not_connected))
             stopSelf()
             return
         }
 
-        val textureView = TextureView(this)
-        val flip = UserSettings.flipHorizontally.value
-        val rotate = UserSettings.rotate180.value
+        val overlay = MirrorOverlayView(
+            if (touchControls) checkNotNull(accessibility) else this,
+            onClose = { stopSelf() },
+            onPreviewChanged = { inputService?.invalidateTouchTarget() }
+        )
         var captureVisible = false
         val capture = MirrorCaptureSession(
             densityDpi = { resources.displayMetrics.densityDpi },
@@ -105,16 +94,13 @@ class MirrorService : Service() {
                     MirrorUtils.createVirtualDisplay(it, VIRTUAL_DISPLAY_NAME, w, h, density, surface)
                 }
             },
-            onGeometryChanged = { view, content ->
-                MirrorUtils.updatePreview(textureView, view, content, crop, flip, rotate)
-                inputService?.invalidateTouchTarget()
-            },
+            onGeometryChanged = overlay::updateCaptureGeometry,
             onFailure = {
                 Log.e(TAG, "Unable to configure mirror capture surface", it)
                 stopSelf()
             }
         )
-        textureView.surfaceTextureListener = capture
+        overlay.texture.surfaceTextureListener = capture
         captureSession = capture
         projection = MirrorUtils.obtainProjection(
             context = this,
@@ -134,11 +120,8 @@ class MirrorService : Service() {
             return
         }
 
-        if (!UserSettings.touchControls.value) {
+        if (!touchControls) {
             try {
-                val overlay = MirrorOverlayView(this).apply {
-                    setup(textureView) { stopSelf() }
-                }
                 viewOnlyOverlay = overlay
                 windowManager.addView(
                     overlay,
@@ -150,11 +133,9 @@ class MirrorService : Service() {
             } catch (e: RuntimeException) {
                 Log.e(TAG, "Unable to attach view-only mirror", e)
             }
-        } else if (accessibility?.showMirror(
-            textureView,
-            visibleCaptureSize = { capture.activeCaptureSize.takeIf { captureVisible } },
-            onClose = { stopSelf() }
-        ) == true) {
+        } else if (accessibility?.showMirror(overlay) {
+            capture.activeCaptureSize.takeIf { captureVisible }
+        } == true) {
             inputService = accessibility
             return
         }

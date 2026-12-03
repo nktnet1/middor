@@ -21,6 +21,7 @@
         the captured app is hidden or occupies only part of the screen. Touch feedback (off by
         default), tap duration, and the close-button corner are adjustable in Settings. Restart
         the mirror after changing settings.</string>
-    <string name="help_remove_system_bars">2. Remove System Bars uses bar sizes measured at
-        startup. Restart the mirror after rotating your device to update cropping.</string>
+    <string name="help_remove_system_bars">2. Remove System Bars fits the mirror between the
+        current system bars and crops the same edges from full-screen captures. The layout
+        follows device rotation while mirroring.</string>
 </resources>
