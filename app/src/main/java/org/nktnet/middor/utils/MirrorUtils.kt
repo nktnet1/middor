@@ -7,6 +7,8 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
 import org.nktnet.middor.config.UserSettings
@@ -32,35 +34,37 @@ object MirrorUtils {
                 override fun onCapturedContentResize(width: Int, height: Int) {
                     onResize(width, height)
                 }
-            }, null)
+            }, Handler(Looper.getMainLooper()))
         }
     }
 
     fun createVirtualDisplay(
         projection: MediaProjection,
-        textureView: TextureView,
         displayName: String,
-        densityDpi: Int
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Surface
     ): VirtualDisplay? {
         return projection.createVirtualDisplay(
             displayName,
-            textureView.width,
-            textureView.height,
+            width,
+            height,
             densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            Surface(textureView.surfaceTexture),
+            surface,
             null,
             null
         )
     }
 
-    fun setupTextureView(
+    internal fun setupTextureView(
         context: Context,
         cropTop: Int,
         cropBottom: Int,
         cropLeft: Int,
         cropRight: Int,
-        onAvailable: (TextureView) -> Unit
+        listener: TextureView.SurfaceTextureListener
     ): TextureView {
         return TextureView(context).apply {
             val flip = UserSettings.flipHorizontally.value
@@ -74,17 +78,20 @@ object MirrorUtils {
                 override fun onSurfaceTextureAvailable(
                     st: android.graphics.SurfaceTexture, w: Int, h: Int
                 ) {
-                    st.setDefaultBufferSize(w, h)
                     updateTransform(w, h)
-                    onAvailable(this@apply)
+                    listener.onSurfaceTextureAvailable(st, w, h)
                 }
                 override fun onSurfaceTextureSizeChanged(
                     st: android.graphics.SurfaceTexture, w: Int, h: Int
                 ) {
                     updateTransform(w, h)
+                    listener.onSurfaceTextureSizeChanged(st, w, h)
                 }
-                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) = true
-                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {}
+                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture) =
+                    listener.onSurfaceTextureDestroyed(st)
+
+                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) =
+                    listener.onSurfaceTextureUpdated(st)
             }
         }
     }
@@ -112,10 +119,5 @@ object MirrorUtils {
             if (flip) postScale(-1f, 1f, width / 2f, height / 2f)
             if (rotate) postRotate(180f, width / 2f, height / 2f)
         }
-    }
-
-    fun releaseProjection(projection: MediaProjection?, virtualDisplay: VirtualDisplay?) {
-        virtualDisplay?.release()
-        projection?.stop()
     }
 }
