@@ -97,6 +97,7 @@ class MirrorService : Service() {
         val textureView = TextureView(this)
         val flip = UserSettings.flipHorizontally.value
         val rotate = UserSettings.rotate180.value
+        var captureVisible = false
         val capture = MirrorCaptureSession(
             densityDpi = { resources.displayMetrics.densityDpi },
             createDisplay = { w, h, density, surface ->
@@ -106,6 +107,7 @@ class MirrorService : Service() {
             },
             onGeometryChanged = { view, content ->
                 MirrorUtils.updatePreview(textureView, view, content, crop, flip, rotate)
+                inputService?.invalidateTouchTarget()
             },
             onFailure = {
                 Log.e(TAG, "Unable to configure mirror capture surface", it)
@@ -119,7 +121,13 @@ class MirrorService : Service() {
             resultCode = resultCode,
             data = data,
             onStop = { if (captureSession === capture) stopSelf() },
-            onResize = capture::onCapturedContentResize
+            onResize = capture::onCapturedContentResize,
+            onVisibilityChanged = { visible ->
+                if (captureSession === capture && captureVisible != visible) {
+                    captureVisible = visible
+                    inputService?.invalidateTouchTarget()
+                }
+            }
         )
         if (projection == null) {
             stopSelf()
@@ -142,7 +150,11 @@ class MirrorService : Service() {
             } catch (e: RuntimeException) {
                 Log.e(TAG, "Unable to attach view-only mirror", e)
             }
-        } else if (accessibility?.showMirror(textureView) { stopSelf() } == true) {
+        } else if (accessibility?.showMirror(
+            textureView,
+            visibleCaptureSize = { capture.activeCaptureSize.takeIf { captureVisible } },
+            onClose = { stopSelf() }
+        ) == true) {
             inputService = accessibility
             return
         }

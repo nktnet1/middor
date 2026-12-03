@@ -3,6 +3,7 @@ package org.nktnet.middor.services
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.Rect
 import android.util.Log
 import android.view.MotionEvent
 import android.view.TextureView
@@ -38,7 +39,7 @@ internal class MirrorTouchController(
     private var invalid = false
     private var mapper: MirrorCoordinateMapper? = null
 
-    fun onTouch(event: MotionEvent) {
+    fun onTouch(event: MotionEvent, sourceBounds: Rect?) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             reset()
             downTime = event.eventTime
@@ -46,7 +47,8 @@ internal class MirrorTouchController(
             downY = event.rawY
             closing = overlay.containsClose(downX, downY)
             closeTap = closing
-            mapper = MirrorCoordinateMapper(texture).takeIf { it.containsImage(downX, downY) }
+            mapper = sourceBounds?.let { MirrorCoordinateMapper(texture, it) }
+                ?.takeIf { it.containsImage(downX, downY) }
         }
         val distance = abs(event.rawX - downX) + abs(event.rawY - downY)
         if (distance > touchSlop || event.pointerCount > 1) {

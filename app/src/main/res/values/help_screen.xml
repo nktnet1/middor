@@ -17,7 +17,8 @@
 
     <string name="help_overlay_note">1. The opaque mirror blocks direct touches to the hidden
         app. With touch controls enabled, taps, swipes, and multitouch gestures replay after
-        finger-up, not in real time. A new gesture can interrupt replay. Touch feedback (off by
+        finger-up, not in real time. A new gesture can interrupt replay. Replay pauses while
+        the captured app is hidden or occupies only part of the screen. Touch feedback (off by
         default), tap duration, and the close-button corner are adjustable in Settings. Restart
         the mirror after changing settings.</string>
     <string name="help_remove_system_bars">2. Remove System Bars uses bar sizes measured at

@@ -22,7 +22,8 @@ object MirrorUtils {
         resultCode: Int,
         data: Intent,
         onStop: () -> Unit,
-        onResize: (width: Int, height: Int) -> Unit
+        onResize: (width: Int, height: Int) -> Unit,
+        onVisibilityChanged: (visible: Boolean) -> Unit
     ): MediaProjection? {
         val mpm = context.getSystemService(
             Context.MEDIA_PROJECTION_SERVICE
@@ -36,6 +37,10 @@ object MirrorUtils {
 
                 override fun onCapturedContentResize(width: Int, height: Int) {
                     onResize(width, height)
+                }
+
+                override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                    onVisibilityChanged(isVisible)
                 }
             }, Handler(Looper.getMainLooper()))
         }

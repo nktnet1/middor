@@ -348,6 +348,11 @@ class MirrorServiceTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
 
+        fun setVisibility(visible: Boolean) {
+            handler.post { callback.onCapturedContentVisibilityChanged(visible) }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
         fun notifyStop() {
             handler.post { callback.onStop() }
         }

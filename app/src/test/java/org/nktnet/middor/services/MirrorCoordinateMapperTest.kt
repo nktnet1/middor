@@ -3,6 +3,7 @@ package org.nktnet.middor.services
 import android.app.Activity
 import android.graphics.Insets
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.util.Size
 import android.view.Display
@@ -26,6 +27,7 @@ import org.robolectric.annotation.Config
 class MirrorCoordinateMapperTest {
     private val controller = Robolectric.buildActivity(Activity::class.java)
     private lateinit var texture: TextureView
+    private lateinit var sourceBounds: Rect
     private var originX = 0f
     private var originY = 0f
 
@@ -50,6 +52,7 @@ class MirrorCoordinateMapperTest {
         root.getLocationOnScreen(origin)
         originX = origin[0] + 60f
         originY = origin[1] + 120f
+        sourceBounds = Rect(origin[0] + 60, origin[1] + 120, origin[0] + 460, origin[1] + 920)
     }
 
     @After
@@ -60,6 +63,11 @@ class MirrorCoordinateMapperTest {
     @Test
     fun mapsUntransformedImageInsideAnOffsetWindow() {
         assertMaps(80f, 180f, 80f, 180f)
+    }
+
+    @Test
+    fun mapsAnOffsetPreviewToTheSourceScreenBounds() {
+        assertMaps(80f, 180f, 160f, 360f, Rect(0, 0, 800, 1600))
     }
 
     @Test
@@ -129,11 +137,12 @@ class MirrorCoordinateMapperTest {
         MirrorUtils.updatePreview(
             texture, Size(400, 800), Size(800, 400), Insets.NONE, flip = true, rotate = false
         )
-        val mapper = MirrorCoordinateMapper(texture)
+        val landscapeBounds = Rect(120, 500, 920, 900)
+        val mapper = MirrorCoordinateMapper(texture, landscapeBounds)
         assertFalse(mapper.containsImage(originX + 300f, originY + 299f))
         assertTrue(mapper.containsImage(originX + 300f, originY + 350f))
-        assertMaps(300f, 350f, 100f, 200f)
-        assertMaps(300f, 250f, 100f, 0f)
+        assertMaps(300f, 350f, 200f, 100f, landscapeBounds)
+        assertMaps(300f, 250f, 200f, 0f, landscapeBounds)
     }
 
     @Test
@@ -146,17 +155,17 @@ class MirrorCoordinateMapperTest {
     @Test
     fun rejectsUnlaidOutOrNonInvertibleImages() {
         texture.layout(0, 0, 0, 0)
-        assertFalse(MirrorCoordinateMapper(texture).isReady)
+        assertFalse(MirrorCoordinateMapper(texture, sourceBounds).isReady)
         texture.layout(60, 120, 460, 920)
         texture.scaleX = 0f
-        assertFalse(MirrorCoordinateMapper(texture).isReady)
+        assertFalse(MirrorCoordinateMapper(texture, sourceBounds).isReady)
     }
 
-    private fun assertMaps(rawX: Float, rawY: Float, sourceX: Float, sourceY: Float) {
-        val mapper = MirrorCoordinateMapper(texture)
+    private fun assertMaps(rawX: Float, rawY: Float, sourceX: Float, sourceY: Float, bounds: Rect = sourceBounds) {
+        val mapper = MirrorCoordinateMapper(texture, bounds)
         assertTrue(mapper.isReady)
         val actual = mapper.map(originX + rawX, originY + rawY)
-        assertEquals(originX + sourceX, actual.x, 0.01f)
-        assertEquals(originY + sourceY, actual.y, 0.01f)
+        assertEquals(bounds.left + sourceX, actual.x, 0.01f)
+        assertEquals(bounds.top + sourceY, actual.y, 0.01f)
     }
 }

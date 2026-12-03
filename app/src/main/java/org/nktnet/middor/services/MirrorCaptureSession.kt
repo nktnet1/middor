@@ -22,6 +22,9 @@ internal class MirrorCaptureSession(
     private var display: VirtualDisplay? = null
     private var closed = false
 
+    val activeCaptureSize: Size?
+        get() = capturedSize.takeIf { surface != null }
+
     fun onCapturedContentResize(width: Int, height: Int) {
         if (closed || width <= 0 || height <= 0) return
         val size = Size(width, height)

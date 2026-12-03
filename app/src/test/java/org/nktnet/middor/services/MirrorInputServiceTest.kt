@@ -13,13 +13,17 @@ import android.graphics.Color
 import android.graphics.Insets
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
 import android.os.Looper
 import android.util.Size
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
@@ -67,6 +71,7 @@ class MirrorInputServiceTest {
     private lateinit var texture: TextureView
     private lateinit var overlay: MirrorOverlayView
     private lateinit var touch: TouchControllerShadow
+    private var screenSize = Size(320, 470)
     private var closeCount = 0
 
     @Before
@@ -83,6 +88,7 @@ class MirrorInputServiceTest {
         windows = Shadow.extract(service.getSystemService(WindowManager::class.java))
         shadowOf(service).setCanDispatchGestures(true)
         touch = Shadow.extract(service.getTouchInteractionController(0))
+        setScreenSize(320, 470)
         showMirror()
     }
 
@@ -134,8 +140,9 @@ class MirrorInputServiceTest {
 
     @Test
     fun letterboxConsumesTouchesWithoutReplayingThemIntoTheApp() {
+        setScreenSize(640, 320)
         MirrorUtils.updatePreview(
-            texture, Size(320, 470), Size(640, 320), Insets.NONE, flip = true, rotate = false
+            texture, Size(320, 470), screenSize, Insets.NONE, flip = true, rotate = false
         )
         tap(80f, 120f)
         idle()
@@ -147,9 +154,104 @@ class MirrorInputServiceTest {
         val replay = acknowledgeReplay()
         val bounds = RectF()
         replay.description().getStroke(0).path.computeBounds(bounds, true)
-        assertEquals(240f, bounds.left, 0.01f)
-        assertEquals(117.5f, bounds.top, 0.01f)
+        assertEquals(480f, bounds.left, 0.01f)
+        assertEquals(80f, bounds.top, 0.01f)
         finish(replay)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun onlyVisibleFullScreenCaptureCanReplayAndCloseRemainsAvailable() = withProjection { mirror, projection ->
+        val gestures = shadowOf(service).gesturesDispatched
+        tap(80f, 170f)
+        idle()
+        assertTrue(gestures.isEmpty())
+
+        projection.resize(320, 235)
+        projection.setVisibility(true)
+        tap(80f, 170f)
+        idle()
+        assertTrue(gestures.isEmpty())
+        assertEquals(0, touch.delegations)
+
+        projection.resize(320, 470)
+        tap(80f, 170f)
+        idle()
+        assertEquals(1, gestures.size)
+        finish(acknowledgeReplay())
+
+        projection.resize(320, 235)
+        tap(220f, 130f)
+        assertTrue(shadowOf(mirror).isStoppedBySelf)
+        assertEquals(2, gestures.size)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun hiddenCaptureDropsQueuedTapsAndLateSyntheticDown() = withProjection { _, projection ->
+        projection.resize(320, 470)
+        projection.setVisibility(true)
+        tap(80f, 235f)
+        tap(100f, 300f)
+        idle()
+        val start = shadowOf(service).gesturesDispatched.single()
+
+        projection.setVisibility(false)
+        projection.setVisibility(true)
+        val bounds = RectF()
+        start.description().getStroke(0).path.computeBounds(bounds, true)
+        touchEvent(MotionEvent.ACTION_DOWN, bounds.left, bounds.top, 100, KeyCharacterMap.VIRTUAL_KEYBOARD)
+        start.callback().onCompleted(start.description())
+        assertEquals(0, touch.delegations)
+        touch.state(TouchInteractionController.STATE_CLEAR)
+        idle()
+        assertEquals(1, shadowOf(service).gesturesDispatched.size)
+
+        projection.setVisibility(false)
+        tap(80f, 235f)
+        idle()
+        assertEquals(1, shadowOf(service).gesturesDispatched.size)
+        assertEquals(listOf(overlay), windows.views)
+
+        projection.setVisibility(true)
+        tap(80f, 235f)
+        idle()
+        assertEquals(2, shadowOf(service).gesturesDispatched.size)
+        finish(acknowledgeReplay())
+    }
+
+    @Test
+    fun resizeDiscardsRecordedGestureAndSuppressesAnOldContinuation() = withProjection { _, projection ->
+        projection.resize(320, 470)
+        projection.setVisibility(true)
+
+        touchEvent(MotionEvent.ACTION_DOWN, 80f, 235f, 0)
+        projection.resize(320, 235)
+        projection.resize(320, 470)
+        touchEvent(MotionEvent.ACTION_UP, 80f, 235f, 50)
+        idle()
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+
+        tap(80f, 235f)
+        idle()
+        val start = shadowOf(service).gesturesDispatched.single()
+        val bounds = RectF()
+        start.description().getStroke(0).path.computeBounds(bounds, true)
+        touchEvent(MotionEvent.ACTION_DOWN, bounds.left, bounds.top, 100, KeyCharacterMap.VIRTUAL_KEYBOARD)
+        touch.state(TouchInteractionController.STATE_DELEGATING)
+        assertEquals(1, touch.delegations)
+
+        projection.resize(320, 235)
+        start.callback().onCompleted(start.description())
+        assertEquals(1, shadowOf(service).gesturesDispatched.size)
+    }
+
+    @Test
+    fun displayRotationDropsGestureBeforeTheProjectionCallback() {
+        tap()
+        shadowOf(texture.display).setRotation(Surface.ROTATION_180)
+        idle()
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
     }
 
     @Test
@@ -458,7 +560,7 @@ class MirrorInputServiceTest {
     fun inactiveTouchInterceptionCannotStartAnUntouchableMirror() {
         service.hideMirror()
         setTouchExplorationEnabled(false)
-        assertFalse(service.showMirror(TextureView(service)) {})
+        assertFalse(service.showMirror(TextureView(service), { screenSize }) {})
         assertTrue(windows.views.isEmpty())
         assertTrue(touch.callback == null)
     }
@@ -477,7 +579,7 @@ class MirrorInputServiceTest {
     fun oldServiceCapabilitiesCannotStartAnUntouchableMirror() {
         service.hideMirror()
         service.serviceInfo = AccessibilityServiceInfo()
-        assertFalse(service.showMirror(TextureView(service)) {})
+        assertFalse(service.showMirror(TextureView(service), { screenSize }) {})
         assertTrue(windows.views.isEmpty())
     }
 
@@ -569,11 +671,44 @@ class MirrorInputServiceTest {
 
     private fun showMirror() {
         texture = TextureView(service)
-        assertTrue(service.showMirror(texture) { closeCount++ })
+        assertTrue(service.showMirror(texture, { screenSize }) { closeCount++ })
         idle()
         overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
         layoutOverlay()
-        assertTrue(MirrorCoordinateMapper(texture).isReady)
+    }
+
+    private fun setScreenSize(width: Int, height: Int) {
+        screenSize = Size(width, height)
+        val display = service.getSystemService(DisplayManager::class.java)
+            .getDisplay(Display.DEFAULT_DISPLAY)
+        shadowOf(display).apply {
+            setWidth(width)
+            setHeight(height)
+            setRealWidth(width)
+            setRealHeight(height)
+        }
+    }
+
+    private fun withProjection(run: (MirrorService, MirrorServiceTest.ProjectionShadow) -> Unit) {
+        service.hideMirror()
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
+        val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
+        val mirror = mirrorController.get()
+        val output = SurfaceTexture(false)
+        try {
+            mirror.onStartCommand(startIntent(mirror), 0, 1)
+            assertFalse(shadowOf(mirror).isStoppedBySelf)
+            overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
+            layoutOverlay()
+            texture = overlay.getChildAt(0) as TextureView
+            texture.surfaceTextureListener!!.onSurfaceTextureAvailable(output, texture.width, texture.height)
+            val projection = projectionManager(mirror).projections.single()
+            assertEquals(1, projection.displays.size)
+            run(mirror, projection)
+        } finally {
+            mirrorController.destroy()
+            output.release()
+        }
     }
 
     private fun layoutOverlay(view: MirrorOverlayView = overlay) {

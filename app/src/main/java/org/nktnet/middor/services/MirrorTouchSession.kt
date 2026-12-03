@@ -6,6 +6,7 @@ import android.accessibilityservice.TouchInteractionController
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PointF
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -16,11 +17,14 @@ import android.view.MotionEvent
 internal class MirrorTouchSession(
     private val recorder: MirrorTouchController,
     private val containsInput: (Float, Float) -> Boolean,
+    private val touchTarget: () -> Target?,
     private val delegate: () -> Unit,
     private val inject: (GestureDescription, GestureResultCallback) -> Boolean,
     private val onFailure: () -> Unit
 ) : TouchInteractionController.Callback {
-    private class Replay(val gesture: GestureDescription) {
+    data class Target(val bounds: Rect, val rotation: Int)
+
+    private class Replay(val gesture: GestureDescription, val target: Target) {
         val starts = mutableMapOf<Int, GestureDescription.StrokeDescription>()
         val initialPoints = mutableListOf<PointF>()
         var injectedDownTime: Long? = null
@@ -28,20 +32,23 @@ internal class MirrorTouchSession(
         var delegated = false
         var delegationRequested = false
         var continuing = false
+        var invalidated = false
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private val queue = ArrayDeque<GestureDescription>()
+    private val queue = ArrayDeque<Replay>()
     private var current: Replay? = null
+    private var physicalTarget: Target? = null
     private var physicalDown = false
     private var state = TouchInteractionController.STATE_CLEAR
     private var closed = false
 
     override fun onMotionEvent(event: MotionEvent) {
         if (closed) return
-        if (isReplayEvent(event)) {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                current?.delegationRequested = true
+        val replay = current
+        if (replay != null && isReplayEvent(replay, event)) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && canReplay(replay)) {
+                replay.delegationRequested = true
                 delegateSafely()
             }
             return
@@ -51,17 +58,20 @@ internal class MirrorTouchSession(
             // part of it may already have reached the app. This new gesture is still intercepted.
             current = null
             physicalDown = true
+            physicalTarget = null
             if (!containsInput(event.rawX, event.rawY)) {
                 physicalDown = false
                 delegateSafely()
                 return
             }
+            physicalTarget = touchTarget()
         }
-        recorder.onTouch(event)
+        recorder.onTouch(event, physicalTarget?.bounds)
         if (event.actionMasked == MotionEvent.ACTION_UP ||
             event.actionMasked == MotionEvent.ACTION_CANCEL
         ) {
             physicalDown = false
+            physicalTarget = null
             handler.post { drain() }
         }
     }
@@ -74,6 +84,10 @@ internal class MirrorTouchSession(
             continueReplay()
         } else if (state == TouchInteractionController.STATE_CLEAR) {
             physicalDown = false
+            physicalTarget = null
+            if (current?.let { it.invalidated && it.injectedDownTime != null } == true) {
+                current = null
+            }
             recorder.cancel()
             handler.post { drain() }
         }
@@ -81,20 +95,27 @@ internal class MirrorTouchSession(
 
     fun enqueue(gesture: GestureDescription) {
         if (closed) return
-        queue.addLast(gesture)
+        val target = physicalTarget ?: return
+        queue.addLast(Replay(gesture, target))
         handler.post { drain() }
+    }
+
+    fun invalidateTarget() {
+        queue.clear()
+        physicalTarget = null
+        recorder.cancel()
+        // Keep recognizing the held synthetic DOWN until Android clears or replaces it.
+        current?.invalidated = true
     }
 
     fun close() {
         closed = true
-        queue.clear()
+        invalidateTarget()
         current = null
-        recorder.cancel()
         handler.removeCallbacksAndMessages(null)
     }
 
-    private fun isReplayEvent(event: MotionEvent): Boolean {
-        val replay = current ?: return false
+    private fun isReplayEvent(replay: Replay, event: MotionEvent): Boolean {
         if (event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD) return false
         if (event.actionMasked != MotionEvent.ACTION_DOWN) {
             return replay.injectedDownTime == event.downTime
@@ -110,12 +131,19 @@ internal class MirrorTouchSession(
         return matchesStart
     }
 
+    private fun canReplay(replay: Replay): Boolean {
+        if (!replay.invalidated && replay.target != touchTarget()) invalidateTarget()
+        return !replay.invalidated
+    }
+
     private fun drain() {
         if (closed || physicalDown || current != null || queue.isEmpty() ||
             state == TouchInteractionController.STATE_DELEGATING ||
             state == TouchInteractionController.STATE_TOUCH_EXPLORING
         ) return
-        val replay = Replay(queue.removeFirst())
+        val target = touchTarget()
+        queue.removeAll { it.target != target }
+        val replay = queue.removeFirstOrNull() ?: return
         current = replay
         val start = GestureDescription.Builder().setDisplayId(replay.gesture.displayId)
         for (index in 0 until replay.gesture.strokeCount) {
@@ -141,15 +169,17 @@ internal class MirrorTouchSession(
             start.addStroke(initial)
         }
         send(replay, start.build(), starting = true)
-        // A timeout stops the mirror; it never guesses that Android has delegated the stream.
+        // Stop if Android fails to acknowledge a handoff that is still valid.
         handler.postDelayed({
-            if (current === replay && !replay.continuing) fail()
+            if (current === replay && !replay.continuing && canReplay(replay)) fail()
         }, HANDOFF_TIMEOUT_MS)
     }
 
     private fun continueReplay() {
         val replay = current ?: return
-        if (!replay.started || !replay.delegated || replay.continuing || physicalDown) return
+        if (!replay.started || !replay.delegated || replay.continuing || physicalDown ||
+            !canReplay(replay)
+        ) return
         replay.continuing = true
         val continuation = GestureDescription.Builder().setDisplayId(replay.gesture.displayId)
         for (index in 0 until replay.gesture.strokeCount) {
