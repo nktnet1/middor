@@ -12,6 +12,7 @@
         <item quantity="other">Starting in %d seconds…</item>
     </plurals>
     <string name="button_starting_now">Starting now…</string>
+    <string name="mirror_capture_error">Middor could not show the shared app. Try starting the mirror again.</string>
 
     <string name="settings_overlay_permission_error">Error: please grant %1$s overlay permissions in settings.</string>
 </resources>

@@ -4,13 +4,16 @@ import android.graphics.Point
 import android.graphics.SurfaceTexture
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -18,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
@@ -28,11 +32,12 @@ import org.robolectric.shadows.ShadowSurfaceTexture
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
-@Config(sdk = [34], shadows = [MirrorCaptureSessionTest.BufferSizeShadow::class])
+@Config(sdk = [34, 36], shadows = [MirrorCaptureSessionTest.BufferSizeShadow::class])
 class MirrorCaptureSessionTest {
     private val context = RuntimeEnvironment.getApplication()
     private val manager = context.getSystemService(DisplayManager::class.java)
-    private val preview = TextureView(context)
+    private var preview = TextureView(context)
+    private var replacements = 0
     private val textures = mutableListOf<SurfaceTexture>()
     private val displays = mutableListOf<VirtualDisplay>()
     private val failures = mutableListOf<RuntimeException>()
@@ -44,6 +49,11 @@ class MirrorCaptureSessionTest {
                 .also { displays.add(it) }
         },
         onGeometryChanged = { _, _ -> },
+        replacePreview = {
+            preview.surfaceTexture?.release()
+            preview = TextureView(context)
+            replacements++
+        },
         onFailure = { failures.add(it) }
     )
 
@@ -55,7 +65,7 @@ class MirrorCaptureSessionTest {
     }
 
     @Test
-    fun captureResizeBeforeLayoutRestoresTheBufferAfterEveryRotation() {
+    fun captureResizeBeforeLayoutAttachesAFreshSurfaceAfterEveryRotation() {
         val original = available(400, 800)
         val display = displays.single()
         assertSize(400, 800)
@@ -67,20 +77,22 @@ class MirrorCaptureSessionTest {
         assertSame(original, preview.surfaceTexture)
 
         session.onCapturedContentResize(800, 400)
+        completeReplacement(400, 800)
         assertSize(800, 400)
-        assertSame(original, preview.surfaceTexture)
-        assertSame(initial, display.surface)
+        assertNotSame(original, preview.surfaceTexture)
+        assertFalse(initial.isValid)
+        val landscape = display.surface
         layout(780, 360)
         assertSize(800, 400)
-        assertSame(initial, display.surface)
+        assertSame(landscape, display.surface)
 
         session.onCapturedContentResize(400, 800)
-        layout(380, 760)
+        completeReplacement(380, 760)
         assertSize(400, 800)
         session.onCapturedContentResize(800, 400)
-        layout(780, 360)
+        completeReplacement(780, 360)
         assertSize(800, 400)
-        assertSame(initial, display.surface)
+        assertEquals(3, replacements)
         assertSame(display, displays.single())
     }
 
@@ -89,13 +101,15 @@ class MirrorCaptureSessionTest {
         available(400, 800)
         session.onCapturedContentResize(400, 800)
         layout(800, 400)
-        assertSize(400, 800)
         session.onCapturedContentResize(800, 400)
+        completeReplacement(800, 400)
         assertSize(800, 400)
 
         // A captured app can rotate while the overlay has not changed size.
         session.onCapturedContentResize(400, 800)
+        completeReplacement(800, 400)
         assertSize(400, 800)
+        assertEquals(2, replacements)
         assertEquals(1, displays.size)
     }
 
@@ -130,16 +144,24 @@ class MirrorCaptureSessionTest {
         layout(400, 800)
         assertSize(400, 800)
         session.onCapturedContentResize(800, 400)
+        completeReplacement(400, 800)
         assertSize(800, 400)
         assertEquals(1, displays.size)
     }
 
     @Test
     fun zeroSizedInitialLayoutWaitsForUsableDimensions() {
-        available(0, 0)
+        val output = available(0, 0)
         assertTrue(displays.isEmpty())
         session.onCapturedContentResize(800, 400)
         assertSize(800, 400)
+        val buffer: BufferSizeShadow = Shadow.extract(output)
+        buffer.frameTimestamp = 1L
+        advance(Duration.ofMillis(50))
+        assertNull(session.activeCaptureSize)
+        layout(800, 400)
+        advance(Duration.ofMillis(50))
+        assertEquals(Size(800, 400), session.activeCaptureSize)
     }
 
     @Test
@@ -166,6 +188,68 @@ class MirrorCaptureSessionTest {
         assertSame(current, displays.single().surface)
         assertTrue(current.isValid)
         assertSize(400, 800)
+    }
+
+    @Test
+    fun aWindowChangingOnlyHeightKeepsItsSurfaceEvenWhenItBecomesWiderThanTall() {
+        available(400, 800)
+        session.onCapturedContentResize(400, 800)
+        val output = displays.single().surface
+        session.onCapturedContentResize(400, 350)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertSize(400, 350)
+        assertSame(output, displays.single().surface)
+        assertEquals(0, replacements)
+    }
+
+    @Test
+    fun rotationWithUnchangedCaptureDimensionsStillRefreshesAnInPlacePreview() {
+        available(400, 800)
+        session.onCapturedContentResize(400, 800)
+        layout(800, 400)
+        completeReplacement(800, 400)
+        assertSize(400, 800)
+        assertEquals(1, replacements)
+    }
+
+    @Test
+    fun startupRestoresCaptureWithASecondSurfaceAndWaitsForItsFirstFrame() {
+        available(400, 800)
+        session.onCapturedContentResize(400, 800)
+        assertNull(session.activeCaptureSize)
+        val display = displays.single()
+        val initial = display.surface
+
+        advance(Duration.ofSeconds(3))
+        assertEquals(1, replacements)
+        assertNull(display.surface)
+        assertFalse(initial.isValid)
+        val replacement = available(400, 800)
+        val buffer: BufferSizeShadow = Shadow.extract(replacement)
+        buffer.frameTimestamp = 1L
+        advance(Duration.ofMillis(50))
+        assertEquals(Size(400, 800), session.activeCaptureSize)
+
+        advance(Duration.ofSeconds(7))
+        assertEquals(1, replacements)
+        assertSame(display, displays.single())
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test
+    fun aSecondStartupWithoutAFrameReleasesTheDisplay() {
+        available(400, 800)
+        val display = displays.single()
+        val id = display.display.displayId
+        advance(Duration.ofSeconds(3))
+        available(400, 800)
+        val replacement = display.surface
+
+        advance(Duration.ofSeconds(3))
+        assertEquals(1, replacements)
+        assertFalse(replacement.isValid)
+        assertNull(manager.getDisplay(id))
+        assertEquals(1, failures.size)
     }
 
     @Test
@@ -198,6 +282,7 @@ class MirrorCaptureSessionTest {
                 null
             },
             onGeometryChanged = { _, _ -> },
+            replacePreview = {},
             onFailure = { failures.add(it) }
         )
         val st = texture()
@@ -223,6 +308,14 @@ class MirrorCaptureSessionTest {
         session.onSurfaceTextureSizeChanged(st, width, height)
     }
 
+    private fun completeReplacement(width: Int, height: Int) {
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(displays.single().surface)
+        available(width, height)
+    }
+
+    private fun advance(duration: Duration) = shadowOf(Looper.getMainLooper()).idleFor(duration)
+
     @Suppress("DEPRECATION")
     private fun assertSize(width: Int, height: Int) {
         val st = preview.surfaceTexture!!
@@ -240,6 +333,7 @@ class MirrorCaptureSessionTest {
 
     @Implements(SurfaceTexture::class)
     class BufferSizeShadow : ShadowSurfaceTexture() {
+        var frameTimestamp = 0L
         var size: Size? = null
             private set
 
@@ -247,5 +341,8 @@ class MirrorCaptureSessionTest {
         protected fun setDefaultBufferSize(width: Int, height: Int) {
             size = Size(width, height)
         }
+
+        @Implementation
+        protected fun getTimestamp(): Long = frameTimestamp
     }
 }
