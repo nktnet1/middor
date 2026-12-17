@@ -118,7 +118,6 @@ object MirrorUtils {
         flip: Boolean,
         rotate: Boolean
     ) {
-        texture.isOpaque = true
         texture.clipBounds = Rect(0, 0, view.width, view.height)
         texture.setTransform(imageTransform(
             view.width, view.height, crop.top, crop.bottom, crop.left, crop.right,

@@ -6,14 +6,12 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.util.Log
 import android.view.MotionEvent
-import android.view.TextureView
 import android.view.ViewConfiguration
 import org.nktnet.middor.config.UserSettings
 import kotlin.math.abs
 
 /** Records physical input using the inverse of the image actually displayed under the finger. */
 internal class MirrorTouchController(
-    private val texture: TextureView,
     private val overlay: MirrorOverlayView,
     private val onClose: () -> Unit,
     private val onGesture: (GestureDescription) -> Unit
@@ -29,7 +27,7 @@ internal class MirrorTouchController(
 
     private val strokes = mutableListOf<Stroke>()
     private val active = mutableMapOf<Int, Stroke>()
-    private val touchSlop = ViewConfiguration.get(texture.context).scaledTouchSlop
+    private val touchSlop = ViewConfiguration.get(overlay.context).scaledTouchSlop
     private var downTime = 0L
     private var downX = 0f
     private var downY = 0f
@@ -47,7 +45,7 @@ internal class MirrorTouchController(
             downY = event.rawY
             closing = overlay.containsClose(downX, downY)
             closeTap = closing
-            mapper = sourceBounds?.let { MirrorCoordinateMapper(texture, it) }
+            mapper = sourceBounds?.let { MirrorCoordinateMapper(overlay.texture, it) }
                 ?.takeIf { it.containsImage(downX, downY) }
         }
         val distance = abs(event.rawX - downX) + abs(event.rawY - downY)

@@ -15,6 +15,7 @@ import android.util.Size
 import android.view.Display
 import android.view.MotionEvent
 import android.view.TextureView
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -34,26 +35,29 @@ class MirrorInputService : AccessibilityService() {
     private var session: MirrorTouchSession? = null
     private var previousFlags = 0
     private var previousEventTypes = 0
+    private var previewReady = false
+    private var receivedInput = false
     private val accessibilityManager by lazy {
         getSystemService(AccessibilityManager::class.java)
     }
-    private val explorationListener = AccessibilityManager.TouchExplorationStateChangeListener {
-        if (!it && mirror != null) stopForInputFailure()
+    private val touchActivationTimeout = Runnable {
+        stopForInputFailure("Timed out waiting for touch exploration")
+    }
+    private val explorationListener = AccessibilityManager.TouchExplorationStateChangeListener { enabled ->
+        if (enabled) {
+            touchExplorationReady()
+        } else if (touchController != null && !handler.hasCallbacks(touchActivationTimeout)) {
+            stopForInputFailure("Touch exploration stopped")
+        }
     }
     private val touchCallback = object : TouchInteractionController.Callback {
         override fun onMotionEvent(event: MotionEvent) {
-            val active = session
-            if (active != null) {
-                active.onMotionEvent(event)
-            } else if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                // The screen-sharing picker and everything outside mirroring keep normal input.
-                try {
-                    touchController?.requestDelegating()
-                } catch (e: RuntimeException) {
-                    Log.e(TAG, "Unable to delegate touch outside the mirror", e)
-                    releaseInput()
-                }
+            val active = session ?: return
+            if (!receivedInput) {
+                receivedInput = true
+                Log.d(TAG, "Received the first touch callback")
             }
+            active.onMotionEvent(event)
         }
 
         override fun onStateChanged(state: Int) {
@@ -63,6 +67,7 @@ class MirrorInputService : AccessibilityService() {
 
     companion object {
         private const val TAG = "MirrorInputService"
+        private const val TOUCH_ACTIVATION_TIMEOUT_MS = 1_500L
 
         @Volatile
         private var connection = WeakReference<MirrorInputService>(null)
@@ -106,14 +111,14 @@ class MirrorInputService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** Enable interception before opening the screen-sharing picker, never between taps. */
-    fun prepareInput(): Boolean {
+    private fun prepareInput(): Boolean {
         if (touchController != null) return true
         val capability = AccessibilityServiceInfo.CAPABILITY_CAN_REQUEST_TOUCH_EXPLORATION
         val info = serviceInfo?.takeIf { it.capabilities and capability != 0 } ?: return false
         return try {
             previousFlags = info.flags
             previousEventTypes = info.eventTypes
+            receivedInput = false
             val controller = getTouchInteractionController(Display.DEFAULT_DISPLAY)
             touchController = controller
             controller.registerCallback(null, touchCallback)
@@ -122,22 +127,17 @@ class MirrorInputService : AccessibilityService() {
             info.eventTypes = info.eventTypes or AccessibilityEvent.TYPE_TOUCH_INTERACTION_START or
                 AccessibilityEvent.TYPE_TOUCH_INTERACTION_END
             serviceInfo = info
+            Log.d(TAG, "Requested touch exploration")
             true
         } catch (e: RuntimeException) {
             Log.e(TAG, "Unable to prepare mirrored touch interception", e)
-            releaseInput()
             false
         }
     }
 
-    fun releaseInput() {
-        if (mirror != null) {
-            removeMirror()
-            stopService(Intent(this, MirrorService::class.java))
-        }
+    private fun releaseInput() {
         val controller = touchController ?: return
-        session?.close()
-        session = null
+        touchController = null
         try {
             serviceInfo?.let {
                 val flag = AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
@@ -153,38 +153,27 @@ class MirrorInputService : AccessibilityService() {
         } catch (e: RuntimeException) {
             Log.e(TAG, "Unable to unregister mirrored touch callbacks", e)
         }
-        touchController = null
     }
 
     /** Physical input is intercepted upstream; the video window stays untouchable. */
     internal fun showMirror(overlay: MirrorOverlayView, visibleCaptureSize: () -> Size?): Boolean {
-        removeMirror()
-        if (!prepareInput()) return false
-        if (!accessibilityManager.isTouchExplorationEnabled) {
-            Log.e(TAG, "Touch interception is not active; refusing an untouchable mirror")
-            releaseInput()
-            return false
-        }
+        hideMirror()
         return try {
-            val texture = overlay.texture
-            val controller = touchController ?: return false
             lateinit var active: MirrorTouchSession
-            val recorder = MirrorTouchController(texture, overlay, overlay::closeMirror) { active.enqueue(it) }
+            val recorder = MirrorTouchController(overlay, overlay::closeMirror) { active.enqueue(it) }
             active = MirrorTouchSession(
                 recorder,
                 overlay::containsInput,
-                { fullScreenTarget(texture, visibleCaptureSize()) },
-                controller::requestDelegating,
+                { fullScreenTarget(overlay.texture, visibleCaptureSize()) },
+                { checkNotNull(touchController).requestDelegating() },
                 { gesture, callback -> dispatchGesture(gesture, callback, handler) },
-                ::stopForInputFailure
+                { stopForInputFailure("Unable to route mirror input") }
             )
             session = active
             mirror = overlay
             windowManager.addView(
                 overlay,
-                MirrorOverlayView.layoutParams(
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, touchable = false
-                )
+                MirrorOverlayView.layoutParams(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
             )
             true
         } catch (e: RuntimeException) {
@@ -194,10 +183,46 @@ class MirrorInputService : AccessibilityService() {
         }
     }
 
+    internal fun setPreviewReady(ready: Boolean) {
+        if (mirror == null) return
+        previewReady = ready
+        if (!ready) {
+            invalidateTouchTarget()
+            updatePreviewVisibility(false)
+            return
+        }
+        // Until a frame arrives, Android routes touch normally without our interception.
+        if (!prepareInput()) {
+            stopForInputFailure("Unable to start mirror input")
+        } else if (accessibilityManager.isTouchExplorationEnabled) {
+            touchExplorationReady()
+        } else if (!handler.hasCallbacks(touchActivationTimeout)) {
+            handler.postDelayed(touchActivationTimeout, TOUCH_ACTIVATION_TIMEOUT_MS)
+        }
+    }
+
+    private fun touchExplorationReady() {
+        handler.removeCallbacks(touchActivationTimeout)
+        if (previewReady && touchController != null) {
+            Log.d(TAG, "Touch exploration active")
+            updatePreviewVisibility(true)
+        }
+    }
+
+    private fun updatePreviewVisibility(visible: Boolean) {
+        try {
+            mirror?.setPreviewVisible(windowManager, visible)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Unable to update accessibility overlay", e)
+            stopForInputFailure("Unable to show mirror controls")
+        }
+    }
+
     fun invalidateTouchTarget() = session?.invalidateTarget()
 
     private fun fullScreenTarget(texture: TextureView, capture: Size?): MirrorTouchSession.Target? {
         if (capture == null || texture.width <= 0 || texture.height <= 0) return null
+        if (!texture.isShown || texture.windowVisibility != View.VISIBLE) return null
         val display = texture.display ?: return null
         if (display.displayId != Display.DEFAULT_DISPLAY) return null
         val screen = Point().also { display.getRealSize(it) }
@@ -208,18 +233,21 @@ class MirrorInputService : AccessibilityService() {
     }
 
     fun hideMirror() {
-        removeMirror()
-        releaseInput()
-    }
-
-    private fun removeMirror() {
+        previewReady = false
+        handler.removeCallbacks(touchActivationTimeout)
         session?.close()
         session = null
-        mirror?.let {
-            if (it.parent != null) windowManager.removeViewImmediate(it)
-            it.removeAllViews()
-        }
+        val overlay = mirror
         mirror = null
+        overlay?.texture?.surfaceTextureListener = null
+        try {
+            if (overlay?.parent != null) windowManager.removeViewImmediate(overlay)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Unable to remove accessibility overlay", e)
+        } finally {
+            overlay?.removeAllViews()
+            releaseInput()
+        }
     }
 
     private fun disconnect() {
@@ -229,9 +257,10 @@ class MirrorInputService : AccessibilityService() {
         if (wasMirroring) stopService(Intent(this, MirrorService::class.java))
     }
 
-    private fun stopForInputFailure() {
-        ToastManager.show(this, getString(R.string.settings_touch_routing_error))
+    private fun stopForInputFailure(reason: String) {
+        Log.e(TAG, reason)
         hideMirror()
+        ToastManager.show(this, getString(R.string.settings_touch_routing_error))
         stopService(Intent(this, MirrorService::class.java))
     }
 }

@@ -42,16 +42,20 @@ class MirrorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
-                removeOverlay()
-                stopSelf()
+                stopMirror()
                 return START_NOT_STICKY
             }
             ACTION_START_OVERLAY -> {
-                startForeground(
-                    1,
-                    CustomNotificationManager.buildNotification(this),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
+                try {
+                    startForeground(
+                        1,
+                        CustomNotificationManager.buildNotification(this),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    )
+                } catch (e: RuntimeException) {
+                    stopForCaptureFailure(e)
+                    return START_NOT_STICKY
+                }
 
                 val resultCode = intent.getIntExtra(
                     EXTRA_RESULT_CODE, Activity.RESULT_CANCELED
@@ -59,7 +63,8 @@ class MirrorService : Service() {
                 val data = intent.getParcelableExtra(
                     EXTRA_RESULT_INTENT, Intent::class.java
                 ) ?: run {
-                    stopSelf()
+                    Log.w(TAG, "Missing screen sharing result")
+                    stopMirror()
                     return START_NOT_STICKY
                 }
 
@@ -75,18 +80,20 @@ class MirrorService : Service() {
         if (captureSession != null) removeOverlay()
         val touchControls = UserSettings.touchControls.value
         val accessibility = MirrorInputService.connected
+        Log.d(TAG, "Starting mirror touchControls=$touchControls")
         if (touchControls && accessibility == null) {
             ToastManager.show(this, getString(R.string.settings_accessibility_not_connected))
             stopSelf()
             return
         }
+        inputService = accessibility.takeIf { touchControls }
 
         val overlay = MirrorOverlayView(
             if (touchControls) checkNotNull(accessibility) else this,
-            onClose = { stopSelf() },
+            onClose = ::stopMirror,
             onPreviewChanged = { inputService?.invalidateTouchTarget() }
         )
-        var captureVisible = false
+        var captureVisible: Boolean? = null
         val capture = MirrorCaptureSession(
             densityDpi = { resources.displayMetrics.densityDpi },
             createDisplay = { w, h, density, surface ->
@@ -95,51 +102,83 @@ class MirrorService : Service() {
                 }
             },
             onGeometryChanged = overlay::updateCaptureGeometry,
-            onFailure = {
-                Log.e(TAG, "Unable to configure mirror capture surface", it)
-                stopSelf()
+            replacePreview = overlay::replacePreview,
+            onFailure = ::stopForCaptureFailure,
+            onFrameReadyChanged = { ready ->
+                try {
+                    if (touchControls) {
+                        inputService?.setPreviewReady(ready)
+                    } else if (viewOnlyOverlay === overlay) {
+                        overlay.setPreviewVisible(windowManager, ready)
+                    }
+                } catch (e: RuntimeException) {
+                    stopForCaptureFailure(e)
+                }
             }
         )
         overlay.texture.surfaceTextureListener = capture
         captureSession = capture
-        projection = MirrorUtils.obtainProjection(
-            context = this,
-            resultCode = resultCode,
-            data = data,
-            onStop = { if (captureSession === capture) stopSelf() },
-            onResize = capture::onCapturedContentResize,
-            onVisibilityChanged = { visible ->
-                if (captureSession === capture && captureVisible != visible) {
-                    captureVisible = visible
-                    inputService?.invalidateTouchTarget()
+        try {
+            projection = MirrorUtils.obtainProjection(
+                context = this,
+                resultCode = resultCode,
+                data = data,
+                onStop = {
+                    if (captureSession === capture) {
+                        Log.d(TAG, "Screen sharing stopped by Android")
+                        stopMirror()
+                    }
+                },
+                onResize = capture::onCapturedContentResize,
+                onVisibilityChanged = { visible ->
+                    if (captureSession === capture && captureVisible != visible) {
+                        captureVisible = visible
+                        Log.d(TAG, "Captured content visible=$visible")
+                        inputService?.invalidateTouchTarget()
+                    }
                 }
-            }
-        )
-        if (projection == null) {
-            stopSelf()
+            )
+        } catch (e: RuntimeException) {
+            stopForCaptureFailure(e)
             return
         }
+        if (projection == null) {
+            stopForCaptureFailure(IllegalStateException("MediaProjection was unavailable"))
+            return
+        }
+        Log.d(TAG, "Obtained MediaProjection")
 
         if (!touchControls) {
             try {
                 viewOnlyOverlay = overlay
                 windowManager.addView(
                     overlay,
-                    MirrorOverlayView.layoutParams(
-                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, touchable = true
-                    )
+                    MirrorOverlayView.layoutParams(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                 )
+                Log.d(TAG, "Attached view-only overlay while waiting for a frame")
                 return
             } catch (e: RuntimeException) {
-                Log.e(TAG, "Unable to attach view-only mirror", e)
+                stopForCaptureFailure(e)
+                return
             }
         } else if (accessibility?.showMirror(overlay) {
-            capture.activeCaptureSize.takeIf { captureVisible }
+            capture.activeCaptureSize.takeIf { captureVisible == true }
         } == true) {
-            inputService = accessibility
+            Log.d(TAG, "Attached accessibility overlay while waiting for a frame")
             return
         }
+        stopMirror()
         ToastManager.show(this, getString(R.string.settings_accessibility_overlay_error))
+    }
+
+    private fun stopForCaptureFailure(error: RuntimeException) {
+        Log.e(TAG, "Unable to show mirror capture", error)
+        stopMirror()
+        ToastManager.show(this, getString(R.string.mirror_capture_error))
+    }
+
+    private fun stopMirror() {
+        removeOverlay()
         stopSelf()
     }
 
@@ -153,16 +192,31 @@ class MirrorService : Service() {
     private fun removeOverlay() {
         val capture = captureSession
         captureSession = null
-        capture?.close()
-        inputService?.hideMirror()
+        val accessibility = inputService
         inputService = null
-        viewOnlyOverlay?.let {
-            if (it.parent != null) windowManager.removeViewImmediate(it)
-            it.removeAllViews()
-        }
+        val overlay = viewOnlyOverlay
         viewOnlyOverlay = null
         val previousProjection = projection
         projection = null
-        previousProjection?.stop()
+        accessibility?.hideMirror()
+        overlay?.texture?.surfaceTextureListener = null
+        try {
+            if (overlay?.parent != null) windowManager.removeViewImmediate(overlay)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Unable to remove view-only overlay", e)
+        } finally {
+            overlay?.removeAllViews()
+        }
+        try {
+            capture?.close()
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Unable to release mirror capture", e)
+        }
+        try {
+            previousProjection?.stop()
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Unable to stop screen sharing", e)
+        }
+        if (capture != null) Log.d(TAG, "Stopped mirror")
     }
 }
