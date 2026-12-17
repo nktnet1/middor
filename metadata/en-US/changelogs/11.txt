@@ -1,0 +1,4 @@
+## Changes
+
+- fix: recover mirror preview after rotation and startup stalls
+- fix: keep mirror startup from blocking touch

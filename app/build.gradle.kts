@@ -16,8 +16,8 @@ android {
         applicationId = "org.nktnet.middor"
         minSdk = 34
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.2.1"
+        versionCode = 11
+        versionName = "0.2.2"
     }
 
     buildFeatures {
