@@ -120,7 +120,8 @@ fun HelpScreen(navController: NavController) {
                 Text(
                     text = listOf(
                         stringResource(R.string.help_overlay_note),
-                        stringResource(R.string.help_remove_system_bars)
+                        stringResource(R.string.help_remove_system_bars),
+                        stringResource(R.string.help_keep_screen_on)
                     ).joinToString("\n\n"),
                     style = MaterialTheme.typography.bodyMedium
                 )

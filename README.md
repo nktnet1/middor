@@ -33,6 +33,13 @@ Touch controls are optional for view-only mirroring.
 
 For usage instructions, see [Discussion #2](https://github.com/nktnet1/middor/discussions/2).
 
+## Keep screen on
+
+Enable **Keep screen on** in Settings before starting the mirror to prevent
+automatic screen timeout while mirroring, with or without touch controls.
+It is disabled by default. Stopping the mirror restores normal screen timeout
+behaviour, and you can still lock your device manually.
+
 ## Permissions
 
 - <b>SYSTEM_ALERT_WINDOW</b>: to draw a mirror overlay on top of other apps

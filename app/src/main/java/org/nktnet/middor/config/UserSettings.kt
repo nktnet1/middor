@@ -14,12 +14,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-private val Context.dataStore by preferencesDataStore("user_settings")
+internal val Context.dataStore by preferencesDataStore("user_settings")
 
 object UserSettings {
     private object Keys {
         val THEME_KEY = stringPreferencesKey("user_settings.theme_option")
         val START_ON_LAUNCH_KEY = booleanPreferencesKey("user_settings.start_on_launch")
+        val KEEP_SCREEN_ON_KEY = booleanPreferencesKey("user_settings.keep_screen_on")
         val FLIP_DISPLAY_KEY = booleanPreferencesKey("user_settings.flip_horizontally")
         val UPSIDE_DOWN_KEY = booleanPreferencesKey("user_settings.upside_down")
         val REMOVE_SYSTEM_BARS_KEY = booleanPreferencesKey("user_settings.remove_system_bars")
@@ -33,6 +34,7 @@ object UserSettings {
     private object Defaults {
         val THEME = ThemeOption.SYSTEM
         const val START_ON_LAUNCH = false
+        const val KEEP_SCREEN_ON = false
         const val FLIP_HORIZONTALLY = true
         const val ROTATE_180 = false
         const val REMOVE_SYSTEM_BARS = false
@@ -45,6 +47,7 @@ object UserSettings {
 
     val currentTheme: MutableState<ThemeOption> = mutableStateOf(Defaults.THEME)
     val startOnLaunch: MutableState<Boolean> = mutableStateOf(Defaults.START_ON_LAUNCH)
+    val keepScreenOn: MutableState<Boolean> = mutableStateOf(Defaults.KEEP_SCREEN_ON)
     val flipHorizontally: MutableState<Boolean> = mutableStateOf(Defaults.FLIP_HORIZONTALLY)
     val rotate180: MutableState<Boolean> = mutableStateOf(Defaults.ROTATE_180)
     val removeSystemBars: MutableState<Boolean> = mutableStateOf(Defaults.REMOVE_SYSTEM_BARS)
@@ -80,6 +83,9 @@ object UserSettings {
 
     fun setStartOnLaunch(context: Context, value: Boolean) =
         setPreference(context, Keys.START_ON_LAUNCH_KEY, startOnLaunch, value)
+
+    fun setKeepScreenOn(context: Context, value: Boolean) =
+        setPreference(context, Keys.KEEP_SCREEN_ON_KEY, keepScreenOn, value)
 
     fun setFlipHorizontally(context: Context, value: Boolean) =
         setPreference(context, Keys.FLIP_DISPLAY_KEY, flipHorizontally, value)
@@ -119,6 +125,7 @@ object UserSettings {
     fun resetSettings(context: Context) {
         setTheme(context, Defaults.THEME)
         setStartOnLaunch(context, Defaults.START_ON_LAUNCH)
+        setKeepScreenOn(context, Defaults.KEEP_SCREEN_ON)
         setFlipHorizontally(context, Defaults.FLIP_HORIZONTALLY)
         setRotate180(context, Defaults.ROTATE_180)
         setRemoveSystemBars(context, Defaults.REMOVE_SYSTEM_BARS)
@@ -137,6 +144,7 @@ object UserSettings {
                 } ?: Defaults.THEME
 
                 startOnLaunch.value = prefs[Keys.START_ON_LAUNCH_KEY] ?: Defaults.START_ON_LAUNCH
+                keepScreenOn.value = prefs[Keys.KEEP_SCREEN_ON_KEY] ?: Defaults.KEEP_SCREEN_ON
                 flipHorizontally.value = prefs[Keys.FLIP_DISPLAY_KEY] ?: Defaults.FLIP_HORIZONTALLY
                 rotate180.value = prefs[Keys.UPSIDE_DOWN_KEY] ?: Defaults.ROTATE_180
                 removeSystemBars.value = prefs[Keys.REMOVE_SYSTEM_BARS_KEY]

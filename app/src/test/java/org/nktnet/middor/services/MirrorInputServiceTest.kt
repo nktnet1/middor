@@ -80,9 +80,12 @@ class MirrorInputServiceTest {
     private var screenSize = Size(320, 470)
     private var displayInsets = WindowInsets.Builder().build()
     private var closeCount = 0
+    private var previousKeepScreenOn = false
 
     @Before
     fun setUp() {
+        previousKeepScreenOn = UserSettings.keepScreenOn.value
+        UserSettings.keepScreenOn.value = false
         UserSettings.touchControls.value = true
         UserSettings.touchFeedback.value = false
         UserSettings.tapDuration.value = 40
@@ -103,6 +106,7 @@ class MirrorInputServiceTest {
     @After
     fun tearDown() {
         controller.destroy()
+        UserSettings.keepScreenOn.value = previousKeepScreenOn
         UserSettings.touchControls.value = true
         UserSettings.tapDuration.value = 40
         UserSettings.closeButtonPosition.value = CloseButtonPosition.TOP_RIGHT
@@ -118,6 +122,7 @@ class MirrorInputServiceTest {
         assertEquals(0, params.fitInsetsTypes)
         assertEquals(Color.BLACK, (overlay.background as ColorDrawable).color)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED != 0)
+        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
         assertEquals(listOf(overlay), windows.views)
         tap()
@@ -831,16 +836,44 @@ class MirrorInputServiceTest {
     @Test
     fun missingTouchExplorationAcknowledgementRemovesThePendingOverlay() {
         service.hideMirror()
+        UserSettings.keepScreenOn.value = true
         setTouchExplorationEnabled(false)
         val pending = MirrorOverlayView(service, {})
         assertTrue(service.showMirror(pending) { screenSize })
         service.setPreviewReady(true)
         assertEquals(0f, (pending.layoutParams as WindowManager.LayoutParams).alpha, 0f)
+        assertTrue((pending.layoutParams as WindowManager.LayoutParams).flags and
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1500))
         assertTrue(windows.views.isEmpty())
         assertTrue(touch.callback == null)
         assertEquals(0, service.serviceInfo.flags and
             AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun keepScreenOnFollowsAccessibilityOverlayLifetime() {
+        service.hideMirror()
+        UserSettings.keepScreenOn.value = true
+        showMirror()
+        val params = overlay.layoutParams as WindowManager.LayoutParams
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        assertTrue(params.flags and flag != 0)
+
+        service.setPreviewReady(false)
+        assertTrue(params.flags and flag != 0)
+        overlay.replacePreview()
+        service.setPreviewReady(true)
+        assertTrue(params.flags and flag != 0)
+
+        service.hideMirror()
+        assertTrue(windows.views.isEmpty())
+        assertNull(touch.callback)
+
+        UserSettings.keepScreenOn.value = false
+        showMirror()
+        assertEquals(0, (overlay.layoutParams as WindowManager.LayoutParams).flags and flag)
     }
 
     @Test
@@ -899,6 +932,7 @@ class MirrorInputServiceTest {
     @Test
     fun mirrorWithoutAPreviewStopsWithoutEnablingTouchInterception() {
         service.hideMirror()
+        UserSettings.keepScreenOn.value = true
         ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
         val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
         val mirror = mirrorController.get()
@@ -906,6 +940,8 @@ class MirrorInputServiceTest {
             mirror.onStartCommand(startIntent(mirror), 0, 1)
             val window = windows.views.filterIsInstance<MirrorOverlayView>().single()
             assertEquals(0f, (window.layoutParams as WindowManager.LayoutParams).alpha, 0f)
+            assertTrue((window.layoutParams as WindowManager.LayoutParams).flags and
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
             assertNull(touch.callback)
             val startingPreview = window.texture
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3))
