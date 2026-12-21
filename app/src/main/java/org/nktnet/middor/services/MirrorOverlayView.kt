@@ -271,6 +271,10 @@ internal class MirrorOverlayView(
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
+            // Scope the screen-on request to the attached mirror window, not the Activity.
+            if (UserSettings.keepScreenOn.value) {
+                flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            }
             // Keep the TextureView attached and let touches pass while waiting for a frame.
             alpha = 0f
             gravity = Gravity.TOP

@@ -296,6 +296,13 @@ fun SettingsScreen(navController: NavController) {
                 UserSettings.setStartOnLaunch(context, newValue)
             }
             BooleanSetting(
+                stringResource(R.string.settings_keep_screen_on_label),
+                UserSettings.keepScreenOn.value,
+                info = stringResource(R.string.settings_keep_screen_on_info)
+            ) { newValue ->
+                UserSettings.setKeepScreenOn(context, newValue)
+            }
+            BooleanSetting(
                 stringResource(R.string.settings_flip_horizontally_label),
                 UserSettings.flipHorizontally.value,
                 info = stringResource(R.string.settings_flip_horizontally_info)

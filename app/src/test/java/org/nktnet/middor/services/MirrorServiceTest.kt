@@ -59,11 +59,14 @@ class MirrorServiceTest {
     private val textures = mutableSetOf<SurfaceTexture>()
     private var previousTouchControls = false
     private var previousRemoveSystemBars = false
+    private var previousKeepScreenOn = false
 
     @Before
     fun setUp() {
         previousTouchControls = UserSettings.touchControls.value
         previousRemoveSystemBars = UserSettings.removeSystemBars.value
+        previousKeepScreenOn = UserSettings.keepScreenOn.value
+        UserSettings.keepScreenOn.value = false
         UserSettings.touchControls.value = false
         UserSettings.removeSystemBars.value = false
         service = controller.create().get()
@@ -79,6 +82,7 @@ class MirrorServiceTest {
         } finally {
             UserSettings.touchControls.value = previousTouchControls
             UserSettings.removeSystemBars.value = previousRemoveSystemBars
+            UserSettings.keepScreenOn.value = previousKeepScreenOn
         }
     }
 
@@ -191,7 +195,9 @@ class MirrorServiceTest {
 
     @Test
     fun stopActionReleasesTheDisplayAndIgnoresLateCallbacks() {
+        UserSettings.keepScreenOn.value = true
         val projection = start()
+        assertKeepsScreenOn(true)
         val listener = listener()
         available(400, 800)
         val display = projection.displays.single()
@@ -228,6 +234,7 @@ class MirrorServiceTest {
 
     @Test
     fun deniedCaptureDoesNotCreateAnOverlayOrDisplay() {
+        UserSettings.keepScreenOn.value = true
         service.onStartCommand(startIntent(Activity.RESULT_CANCELED), 0, 1)
         assertTrue(shadowOf(service).isStoppedBySelf)
         assertTrue(windows.views.isEmpty())
@@ -237,6 +244,7 @@ class MirrorServiceTest {
     @Test
     fun viewOnlyOverlayLetsTouchesPassUntilEachOutputHasAFrame() {
         val projection = start()
+        assertKeepsScreenOn(false)
         val initial = available(400, 800)
         val params = overlay().layoutParams as WindowManager.LayoutParams
         val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -257,6 +265,40 @@ class MirrorServiceTest {
         assertEquals(1f, params.alpha, 0f)
         assertEquals(0, params.flags and notTouchable)
         assertEquals(1, projection.displays.size)
+        assertKeepsScreenOn(false)
+    }
+
+    @Test
+    fun keepScreenOnSurvivesPreviewReplacementUntilAndroidStopsProjection() {
+        UserSettings.keepScreenOn.value = true
+        val projection = start()
+        assertKeepsScreenOn(true)
+        markFrameReady(available(400, 800))
+        assertKeepsScreenOn(true)
+
+        // Settings apply at the start of a session, not partway through recovery.
+        UserSettings.keepScreenOn.value = false
+        projection.resize(800, 400)
+        val replacement = available(800, 400)
+        assertKeepsScreenOn(true)
+        markFrameReady(replacement)
+        assertKeepsScreenOn(true)
+        assertEquals(1, projection.displays.size)
+
+        projection.notifyStop()
+        idle()
+        assertTrue(windows.views.isEmpty())
+        assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    @Test
+    fun keepScreenOnWindowIsRemovedWhenPreviewFails() {
+        UserSettings.keepScreenOn.value = true
+        start()
+        assertKeepsScreenOn(true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        assertTrue(windows.views.isEmpty())
+        assertTrue(shadowOf(service).isStoppedBySelf)
     }
 
     @Test
@@ -274,6 +316,11 @@ class MirrorServiceTest {
         assertTrue(button.performClick())
         assertTrue(shadowOf(service).isStoppedBySelf)
         assertTrue(windows.views.isEmpty())
+    }
+
+    private fun assertKeepsScreenOn(expected: Boolean) {
+        val params = overlay().layoutParams as WindowManager.LayoutParams
+        assertEquals(expected, params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
     }
 
     private fun markFrameReady(texture: SurfaceTexture) {
