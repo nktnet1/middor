@@ -18,12 +18,6 @@
     <string name="settings_touch_mode_remapped">Remapped</string>
     <string name="settings_touch_mode_blocked">Blocked</string>
     <string name="settings_touch_mode_passthrough">Pass-through</string>
-    <string name="settings_touch_mode_remapped_info">Interact with the mirrored image using
-        transformed touch coordinates.</string>
-    <string name="settings_touch_mode_blocked_info">Display the mirrored image without
-        interacting with the underlying application.</string>
-    <string name="settings_touch_mode_passthrough_info">Interact with the underlying application
-        using original touch coordinates.</string>
     <string name="settings_touch_feedback_label">Show Touch Feedback</string>
     <string name="settings_tap_duration_label">Tap Duration (ms)</string>
     <string name="settings_close_position_label">Close Button Position</string>
@@ -59,10 +53,11 @@
     <string name="settings_corner_top_left">Top left</string>
     <string name="settings_corner_bottom_right">Bottom right</string>
     <string name="settings_corner_bottom_left">Bottom left</string>
-    <string name="settings_touch_mode_info">Remapped replays gestures at transformed positions
-        after you lift your fingers. Blocked prevents touches reaching the underlying app.
-        Pass-through delivers native touches at their physical positions, which may not match
-        the mirrored image. Remapped and Pass-through require Middor Touch in Accessibility.
+    <string name="settings_touch_mode_info">Remapped: interact with the mirrored image using
+        transformed touch coordinates. Gestures replay after you lift your fingers.\n\nBlocked:
+        display the mirrored image without interacting with the underlying app.\n\nPass-through:
+        interact with the underlying app using native touches at their physical positions, which may
+        not match the mirrored image.\n\nRemapped and Pass-through require Middor Touch in Accessibility.
         Restart the mirror to apply changes.</string>
     <string name="settings_touch_routing_error">Mirror controls stopped. Restart the mirror.</string>
     <string name="mirror_close_description">Close mirror</string>

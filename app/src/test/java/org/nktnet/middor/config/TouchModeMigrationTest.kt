@@ -40,7 +40,7 @@ class TouchModeMigrationTest {
     @Test
     fun legacyValuesAreMigratedOnceAndPersistAcrossReopening() = runBlocking {
         withTimeout(20.seconds) {
-            for ((legacy, mode) in listOf(true to TouchMode.REMAPPED, false to TouchMode.BLOCKED)) {
+            for ([legacy, mode] in listOf(true to TouchMode.REMAPPED, false to TouchMode.BLOCKED)) {
                 val file = File(folder.root, "legacy-$legacy.preferences_pb")
                 withStore(file) { store ->
                     store.edit {

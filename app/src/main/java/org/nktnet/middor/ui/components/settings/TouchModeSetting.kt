@@ -2,13 +2,10 @@ package org.nktnet.middor.ui.components.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,7 +17,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import org.nktnet.middor.R
 import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
@@ -43,22 +39,10 @@ fun TouchModeSetting() {
             TextButton(onClick = { expanded = true }) {
                 Text(stringResource(UserSettings.touchMode.value.labelResId))
             }
-            DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-                modifier = Modifier.widthIn(max = 320.dp)
-            ) {
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 TouchMode.entries.forEach { mode ->
                     DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(stringResource(mode.labelResId))
-                                Text(
-                                    stringResource(mode.descriptionResId),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        },
+                        text = { Text(stringResource(mode.labelResId)) },
                         onClick = {
                             UserSettings.setTouchMode(context, mode)
                             expanded = false
