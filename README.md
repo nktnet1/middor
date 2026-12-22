@@ -26,26 +26,16 @@ For more details, see
 
 ## Touch mode
 
-Choose **Touch mode** in Settings before starting the mirror:
+Choose **Touch mode** in Settings before mirroring:
 
-- **Remapped** (default): interact with the mirrored image using transformed
-  touch coordinates. Gestures follow flips and rotations and replay when you
-  lift your fingers. Enable **Middor Touch** in Android Accessibility settings.
-- **Blocked**: view the mirrored image without sending touches on it to the
-  underlying app. Requires overlay permission, not accessibility.
-- **Pass-through**: interact directly with the application underneath the mirror
-  using original physical touch coordinates. Taps, swipes, long presses and
-  multitouch are native rather than replayed. Enable **Middor Touch** for its
-  trusted overlay. The mirror stays opaque and the close button remains touchable.
+- **Remapped** (default): gestures follow flips and rotations and replay when
+  you lift your fingers.
+- **Blocked**: view-only mirroring.
+- **Pass-through**: interact directly with the screen beneath the mirror
+  using the original touch positions.
 
-In Pass-through mode, touches act on the actual screen beneath the mirror and
-will not necessarily correspond to the mirrored image, particularly when it is
-flipped, rotated or showing another app. Touch feedback and tap duration are
-available only in Remapped mode.
-
-Existing enabled Touch Controls preferences migrate to Remapped and disabled
-preferences migrate to Blocked. Resetting preferences selects Remapped. Restart
-the mirror to apply a different mode.
+For Remapped and Pass-through, enable **Middor Touch** in Android
+Accessibility settings.
 
 For usage instructions, see [Discussion #2](https://github.com/nktnet1/middor/discussions/2).
 
@@ -58,37 +48,11 @@ behaviour, and you can still lock your device manually.
 
 ## Permissions
 
-- <b>SYSTEM_ALERT_WINDOW</b>: for the application overlay in Blocked mode
+- <b>SYSTEM_ALERT_WINDOW</b>: to draw the mirror overlay in Blocked mode
 - <b>FOREGROUND_SERVICE</b>: to run the mirror service continuously while the overlay is active
 - <b>FOREGROUND_SERVICE_MEDIA_PROJECTION</b>: for capturing the screen content of the underlying app
-- <b>BIND_ACCESSIBILITY_SERVICE</b>: for user-enabled trusted overlays in Remapped
-  and Pass-through mode. Gesture interception and replay are used only in Remapped mode.
+- <b>BIND_ACCESSIBILITY_SERVICE</b>: for Middor Touch in Remapped and Pass-through modes
 - <b>POST_NOTIFICATIONS</b>: (optional) to display the mirror service notification with additional actions
-
-## Manual device verification
-
-On Android 14 QPR2 and newer, including devices with different window policies:
-
-- Start Blocked with accessibility disabled and overlay permission granted.
-  Confirm touches on the mirror are consumed and the close button stops it.
-- Start Remapped with Middor Touch enabled. Check transformed taps, swipes, long
-  presses and multitouch, including cancellation and rotation recovery.
-- Check that missing or revoked required permissions prevent starting each mode.
-  Remapped and Pass-through should work without application overlay permission.
-- Start Pass-through with Middor Touch enabled. Confirm native input reaches the
-  actual coordinates under a fully opaque mirror without Middor requesting touch
-  exploration or replaying gestures. Test taps, swipes, long presses and multitouch.
-- In every mode, test all four close-button corners in portrait and landscape,
-  including navigation bars, cutouts and preview replacement. In Pass-through,
-  confirm the button consumes its own touches without blocking other locations.
-- Change the selected mode while a session is active and confirm the current
-  session keeps its original routing. Stop and start to apply the new mode.
-  Confirm touch feedback and tap duration are enabled only for Remapped.
-- Stop via the close button, notification and Android screen-sharing controls.
-  Disable Middor Touch during an accessibility-hosted session. Confirm all
-  mirror and control windows are removed and normal input returns.
-- With and without Keep screen on, check the actual screen timeout during
-  mirroring and after stopping. Manual locking must still work.
 
 ## Contact
 
