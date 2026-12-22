@@ -51,6 +51,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.navigation.NavController
 import org.nktnet.middor.R
 import org.nktnet.middor.config.Screen
+import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
 import org.nktnet.middor.managers.ToastManager
 import org.nktnet.middor.services.MirrorInputService
@@ -61,6 +62,7 @@ import org.nktnet.middor.ui.components.settings.IntSetting
 import org.nktnet.middor.ui.components.settings.PermissionSetting
 import org.nktnet.middor.ui.components.settings.ResetPreferencesDialog
 import org.nktnet.middor.ui.components.settings.SettingLabel
+import org.nktnet.middor.ui.components.settings.TouchModeSetting
 
 @Composable
 fun SettingsScreen(navController: NavController) {
@@ -316,17 +318,13 @@ fun SettingsScreen(navController: NavController) {
             ) { newValue ->
                 UserSettings.setRotate180(context, newValue)
             }
-            BooleanSetting(
-                stringResource(R.string.settings_touch_controls_label),
-                UserSettings.touchControls.value,
-                info = stringResource(R.string.settings_touch_controls_note)
-            ) { newValue ->
-                UserSettings.setTouchControls(context, newValue)
-            }
+            TouchModeSetting()
+            val remapped = UserSettings.touchMode.value == TouchMode.REMAPPED
             BooleanSetting(
                 stringResource(R.string.settings_touch_feedback_label),
                 UserSettings.touchFeedback.value,
-                info = stringResource(R.string.settings_touch_feedback_info)
+                info = stringResource(R.string.settings_touch_feedback_info),
+                enabled = remapped
             ) { newValue ->
                 UserSettings.setTouchFeedback(context, newValue)
             }
@@ -337,6 +335,7 @@ fun SettingsScreen(navController: NavController) {
                 max = 200,
                 steps = 0,
                 info = stringResource(R.string.settings_tap_duration_info),
+                enabled = remapped,
                 onValueChange = { UserSettings.setTapDuration(context, it) }
             )
             CloseButtonPositionSetting()

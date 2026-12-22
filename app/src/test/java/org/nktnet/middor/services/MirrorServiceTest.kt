@@ -29,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -39,6 +40,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowSurface
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import java.time.Duration
@@ -57,18 +59,19 @@ class MirrorServiceTest {
     private lateinit var windows: ShadowWindowManagerImpl
     private lateinit var manager: ProjectionManagerShadow
     private val textures = mutableSetOf<SurfaceTexture>()
-    private var previousTouchControls = false
+    private var previousTouchMode = TouchMode.REMAPPED
     private var previousRemoveSystemBars = false
     private var previousKeepScreenOn = false
 
     @Before
     fun setUp() {
-        previousTouchControls = UserSettings.touchControls.value
+        previousTouchMode = UserSettings.touchMode.value
         previousRemoveSystemBars = UserSettings.removeSystemBars.value
         previousKeepScreenOn = UserSettings.keepScreenOn.value
         UserSettings.keepScreenOn.value = false
-        UserSettings.touchControls.value = false
+        UserSettings.touchMode.value = TouchMode.BLOCKED
         UserSettings.removeSystemBars.value = false
+        ShadowSettings.setCanDrawOverlays(true)
         service = controller.create().get()
         windows = Shadow.extract(service.getSystemService(WindowManager::class.java))
         manager = Shadow.extract(service.getSystemService(MediaProjectionManager::class.java))
@@ -80,7 +83,7 @@ class MirrorServiceTest {
             controller.destroy()
             textures.forEach { it.release() }
         } finally {
-            UserSettings.touchControls.value = previousTouchControls
+            UserSettings.touchMode.value = previousTouchMode
             UserSettings.removeSystemBars.value = previousRemoveSystemBars
             UserSettings.keepScreenOn.value = previousKeepScreenOn
         }
@@ -242,6 +245,15 @@ class MirrorServiceTest {
     }
 
     @Test
+    fun blockedModeRequiresOverlayPermissionBeforeObtainingProjection() {
+        ShadowSettings.setCanDrawOverlays(false)
+        service.onStartCommand(startIntent(Activity.RESULT_OK), 0, 1)
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertTrue(windows.views.isEmpty())
+        assertTrue(manager.projections.isEmpty())
+    }
+
+    @Test
     fun viewOnlyOverlayLetsTouchesPassUntilEachOutputHasAFrame() {
         val projection = start()
         assertKeepsScreenOn(false)
@@ -255,6 +267,7 @@ class MirrorServiceTest {
         assertEquals(1f, params.alpha, 0f)
         assertEquals(0, params.flags and notTouchable)
 
+        UserSettings.touchMode.value = TouchMode.REMAPPED
         projection.resize(800, 400)
         val replacement = available(800, 400)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -14,7 +15,34 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-internal val Context.dataStore by preferencesDataStore("user_settings")
+
+private val TOUCH_MODE_KEY = stringPreferencesKey("user_settings.touch_mode")
+private val LEGACY_TOUCH_CONTROLS_KEY = booleanPreferencesKey("user_settings.touch_controls")
+
+internal object TouchModeMigration : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+        currentData[LEGACY_TOUCH_CONTROLS_KEY] != null
+
+    override suspend fun migrate(currentData: Preferences): Preferences =
+        currentData.toMutablePreferences().apply {
+            if (TouchMode.entries.none { it.name == get(TOUCH_MODE_KEY) }) {
+                val mode = if (get(LEGACY_TOUCH_CONTROLS_KEY) == false) {
+                    TouchMode.BLOCKED
+                } else {
+                    TouchMode.REMAPPED
+                }
+                this[TOUCH_MODE_KEY] = mode.name
+            }
+            remove(LEGACY_TOUCH_CONTROLS_KEY)
+        }
+
+    override suspend fun cleanUp() = Unit
+}
+
+internal val Context.dataStore by preferencesDataStore(
+    name = "user_settings",
+    produceMigrations = { listOf(TouchModeMigration) }
+)
 
 object UserSettings {
     private object Keys {
@@ -25,7 +53,6 @@ object UserSettings {
         val UPSIDE_DOWN_KEY = booleanPreferencesKey("user_settings.upside_down")
         val REMOVE_SYSTEM_BARS_KEY = booleanPreferencesKey("user_settings.remove_system_bars")
         val START_DELAY_SECONDS_KEY = intPreferencesKey("user_settings.start_delay_seconds")
-        val TOUCH_CONTROLS_KEY = booleanPreferencesKey("user_settings.touch_controls")
         val TOUCH_FEEDBACK_KEY = booleanPreferencesKey("user_settings.touch_feedback")
         val CLOSE_BUTTON_POSITION_KEY = stringPreferencesKey("user_settings.close_button_position")
         val TAP_DURATION_KEY = intPreferencesKey("user_settings.tap_duration")
@@ -39,7 +66,7 @@ object UserSettings {
         const val ROTATE_180 = false
         const val REMOVE_SYSTEM_BARS = false
         const val START_DELAY_SECONDS = 0
-        const val TOUCH_CONTROLS = true
+        val TOUCH_MODE = TouchMode.REMAPPED
         const val TOUCH_FEEDBACK = false
         val CLOSE_BUTTON_POSITION = CloseButtonPosition.TOP_RIGHT
         const val TAP_DURATION = 40
@@ -52,7 +79,7 @@ object UserSettings {
     val rotate180: MutableState<Boolean> = mutableStateOf(Defaults.ROTATE_180)
     val removeSystemBars: MutableState<Boolean> = mutableStateOf(Defaults.REMOVE_SYSTEM_BARS)
     val startDelaySeconds: MutableState<Int> = mutableIntStateOf(Defaults.START_DELAY_SECONDS)
-    val touchControls: MutableState<Boolean> = mutableStateOf(Defaults.TOUCH_CONTROLS)
+    val touchMode: MutableState<TouchMode> = mutableStateOf(Defaults.TOUCH_MODE)
     val touchFeedback: MutableState<Boolean> = mutableStateOf(Defaults.TOUCH_FEEDBACK)
     val closeButtonPosition: MutableState<CloseButtonPosition> =
         mutableStateOf(Defaults.CLOSE_BUTTON_POSITION)
@@ -104,8 +131,15 @@ object UserSettings {
             delayMs
         )
 
-    fun setTouchControls(context: Context, value: Boolean) =
-        setPreference(context, Keys.TOUCH_CONTROLS_KEY, touchControls, value)
+    fun setTouchMode(context: Context, mode: TouchMode) {
+        touchMode.value = mode
+        CoroutineScope(Dispatchers.IO).launch {
+            context.dataStore.edit { prefs ->
+                prefs[TOUCH_MODE_KEY] = mode.name
+                prefs.remove(LEGACY_TOUCH_CONTROLS_KEY)
+            }
+        }
+    }
 
     fun setTouchFeedback(context: Context, value: Boolean) =
         setPreference(context, Keys.TOUCH_FEEDBACK_KEY, touchFeedback, value)
@@ -130,7 +164,7 @@ object UserSettings {
         setRotate180(context, Defaults.ROTATE_180)
         setRemoveSystemBars(context, Defaults.REMOVE_SYSTEM_BARS)
         setStartDelay(context, Defaults.START_DELAY_SECONDS)
-        setTouchControls(context, Defaults.TOUCH_CONTROLS)
+        setTouchMode(context, Defaults.TOUCH_MODE)
         setTouchFeedback(context, Defaults.TOUCH_FEEDBACK)
         setCloseButtonPosition(context, Defaults.CLOSE_BUTTON_POSITION)
         setTapDuration(context, Defaults.TAP_DURATION)
@@ -151,7 +185,9 @@ object UserSettings {
                     ?: Defaults.REMOVE_SYSTEM_BARS
                 startDelaySeconds.value = prefs[Keys.START_DELAY_SECONDS_KEY]
                     ?: Defaults.START_DELAY_SECONDS
-                touchControls.value = prefs[Keys.TOUCH_CONTROLS_KEY] ?: Defaults.TOUCH_CONTROLS
+                touchMode.value = TouchMode.entries.find {
+                    it.name == prefs[TOUCH_MODE_KEY]
+                } ?: Defaults.TOUCH_MODE
                 touchFeedback.value = prefs[Keys.TOUCH_FEEDBACK_KEY] ?: Defaults.TOUCH_FEEDBACK
                 closeButtonPosition.value = CloseButtonPosition.entries.find {
                     it.name == prefs[Keys.CLOSE_BUTTON_POSITION_KEY]

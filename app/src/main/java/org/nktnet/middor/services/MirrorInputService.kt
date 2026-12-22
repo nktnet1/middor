@@ -20,9 +20,10 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import java.lang.ref.WeakReference
 import org.nktnet.middor.R
+import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.managers.ToastManager
 
-/** Only replays explicit user gestures while the user has enabled touch controls and mirroring. */
+/** Hosts trusted mirror windows and replays explicit user gestures only in Remapped mode. */
 // The policy inspection is advisory. No node access, autonomous actions, or settings changes.
 @SuppressLint("AccessibilityPolicy")
 class MirrorInputService : AccessibilityService() {
@@ -30,6 +31,7 @@ class MirrorInputService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val windowManager by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
     private var mirror: MirrorOverlayView? = null
+    private var closeWindow: MirrorCloseWindow? = null
     private var touchController: TouchInteractionController? = null
     private var session: MirrorTouchSession? = null
     private var previousFlags = 0
@@ -154,22 +156,30 @@ class MirrorInputService : AccessibilityService() {
         }
     }
 
-    /** Physical input is intercepted upstream; the video window stays untouchable. */
+    /** The video window stays untouchable in both accessibility-hosted modes. */
     internal fun showMirror(overlay: MirrorOverlayView, visibleCaptureSize: () -> Size?): Boolean {
+        if (!overlay.touchMode.requiresAccessibility) return false
         hideMirror()
         return try {
-            lateinit var active: MirrorTouchSession
-            val recorder = MirrorTouchController(overlay, overlay::closeMirror) { active.enqueue(it) }
-            active = MirrorTouchSession(
-                recorder,
-                overlay::containsInput,
-                { fullScreenTarget(overlay.texture, visibleCaptureSize()) },
-                { checkNotNull(touchController).requestDelegating() },
-                { gesture, callback -> dispatchGesture(gesture, callback, handler) },
-                { stopForInputFailure("Unable to route mirror input") }
-            )
-            session = active
             mirror = overlay
+            if (overlay.touchMode == TouchMode.REMAPPED) {
+                lateinit var active: MirrorTouchSession
+                val recorder = MirrorTouchController(overlay, overlay::closeMirror) { active.enqueue(it) }
+                active = MirrorTouchSession(
+                    recorder,
+                    overlay::containsInput,
+                    { fullScreenTarget(overlay.texture, visibleCaptureSize()) },
+                    { checkNotNull(touchController).requestDelegating() },
+                    { gesture, callback -> dispatchGesture(gesture, callback, handler) },
+                    { stopForInputFailure("Unable to route mirror input") }
+                )
+                session = active
+            } else {
+                closeWindow = MirrorCloseWindow(overlay, windowManager) { error ->
+                    Log.e(TAG, "Unable to position close window", error)
+                    stopForInputFailure("Unable to show mirror controls")
+                }
+            }
             windowManager.addView(
                 overlay,
                 MirrorOverlayView.layoutParams(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
@@ -183,11 +193,15 @@ class MirrorInputService : AccessibilityService() {
     }
 
     internal fun setPreviewReady(ready: Boolean) {
-        if (mirror == null) return
+        val overlay = mirror ?: return
         previewReady = ready
         if (!ready) {
             invalidateTouchTarget()
             updatePreviewVisibility(false)
+            return
+        }
+        if (overlay.touchMode == TouchMode.PASSTHROUGH) {
+            updatePreviewVisibility(true)
             return
         }
         // Until a frame arrives, Android routes touch normally without our interception.
@@ -210,7 +224,9 @@ class MirrorInputService : AccessibilityService() {
 
     private fun updatePreviewVisibility(visible: Boolean) {
         try {
+            if (!visible) closeWindow?.setVisible(false)
             mirror?.setPreviewVisible(windowManager, visible)
+            if (visible) closeWindow?.setVisible(true)
         } catch (e: RuntimeException) {
             Log.e(TAG, "Unable to update accessibility overlay", e)
             stopForInputFailure("Unable to show mirror controls")
@@ -237,8 +253,15 @@ class MirrorInputService : AccessibilityService() {
         handler.removeCallbacks(touchActivationTimeout)
         session?.close()
         session = null
+        val control = closeWindow
+        closeWindow = null
         val overlay = mirror
         mirror = null
+        try {
+            control?.close()
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Unable to remove close window", e)
+        }
         overlay?.texture?.surfaceTextureListener = null
         try {
             if (overlay?.parent != null) windowManager.removeViewImmediate(overlay)

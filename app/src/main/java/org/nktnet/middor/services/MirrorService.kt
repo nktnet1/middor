@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import androidx.core.graphics.toColorInt
@@ -78,18 +79,27 @@ class MirrorService : Service() {
 
     private fun startFullScreenOverlay(resultCode: Int, data: Intent) {
         if (captureSession != null) removeOverlay()
-        val touchControls = UserSettings.touchControls.value
-        val accessibility = MirrorInputService.connected
-        Log.d(TAG, "Starting mirror touchControls=$touchControls")
-        if (touchControls && accessibility == null) {
+        val mode = UserSettings.touchMode.value
+        val accessibility = MirrorInputService.connected.takeIf { mode.requiresAccessibility }
+        Log.d(TAG, "Starting mirror touchMode=$mode")
+        if (mode.requiresAccessibility && accessibility == null) {
             ToastManager.show(this, getString(R.string.settings_accessibility_not_connected))
             stopSelf()
             return
         }
-        inputService = accessibility.takeIf { touchControls }
+        if (mode.requiresOverlayPermission && !Settings.canDrawOverlays(this)) {
+            ToastManager.show(
+                this,
+                getString(R.string.settings_overlay_permission_error, getString(R.string.app_name))
+            )
+            stopSelf()
+            return
+        }
+        inputService = accessibility
 
         val overlay = MirrorOverlayView(
-            if (touchControls) checkNotNull(accessibility) else this,
+            accessibility ?: this,
+            touchMode = mode,
             onClose = ::stopMirror,
             onPreviewChanged = { inputService?.invalidateTouchTarget() }
         )
@@ -106,7 +116,7 @@ class MirrorService : Service() {
             onFailure = ::stopForCaptureFailure,
             onFrameReadyChanged = { ready ->
                 try {
-                    if (touchControls) {
+                    if (mode.requiresAccessibility) {
                         inputService?.setPreviewReady(ready)
                     } else if (viewOnlyOverlay === overlay) {
                         overlay.setPreviewVisible(windowManager, ready)
@@ -148,7 +158,7 @@ class MirrorService : Service() {
         }
         Log.d(TAG, "Obtained MediaProjection")
 
-        if (!touchControls) {
+        if (!mode.requiresAccessibility) {
             try {
                 viewOnlyOverlay = overlay
                 windowManager.addView(

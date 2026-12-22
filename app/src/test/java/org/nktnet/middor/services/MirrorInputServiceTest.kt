@@ -40,11 +40,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.nktnet.middor.R
 import org.nktnet.middor.config.CloseButtonPosition
+import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
 import org.nktnet.middor.utils.MirrorUtils
 import org.robolectric.Robolectric
@@ -57,6 +60,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowAccessibilityService.GestureDispatch
 import org.robolectric.shadows.ShadowAccessibilityService
+import org.robolectric.shadows.ShadowSettings
 import org.robolectric.shadows.ShadowWindowManagerImpl
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
@@ -81,12 +85,15 @@ class MirrorInputServiceTest {
     private var displayInsets = WindowInsets.Builder().build()
     private var closeCount = 0
     private var previousKeepScreenOn = false
+    private var previousTouchMode = TouchMode.REMAPPED
 
     @Before
     fun setUp() {
         previousKeepScreenOn = UserSettings.keepScreenOn.value
+        previousTouchMode = UserSettings.touchMode.value
         UserSettings.keepScreenOn.value = false
-        UserSettings.touchControls.value = true
+        UserSettings.touchMode.value = TouchMode.REMAPPED
+        ShadowSettings.setCanDrawOverlays(false)
         UserSettings.touchFeedback.value = false
         UserSettings.tapDuration.value = 40
         UserSettings.closeButtonPosition.value = CloseButtonPosition.TOP_RIGHT
@@ -107,7 +114,7 @@ class MirrorInputServiceTest {
     fun tearDown() {
         controller.destroy()
         UserSettings.keepScreenOn.value = previousKeepScreenOn
-        UserSettings.touchControls.value = true
+        UserSettings.touchMode.value = previousTouchMode
         UserSettings.tapDuration.value = 40
         UserSettings.closeButtonPosition.value = CloseButtonPosition.TOP_RIGHT
         UserSettings.removeSystemBars.value = false
@@ -133,6 +140,200 @@ class MirrorInputServiceTest {
         finish(replay)
         assertEquals(listOf(overlay), windows.views)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun passThroughUsesAnOpaqueUntouchableVideoAndOnlyATouchableCloseWindow() {
+        service.hideMirror()
+        setTouchExplorationEnabled(false)
+        val originalFlags = service.serviceInfo.flags
+        val originalEvents = service.serviceInfo.eventTypes
+        val registrations = touch.registrations
+        UserSettings.keepScreenOn.value = true
+        UserSettings.touchFeedback.value = true
+        showMirror(TouchMode.PASSTHROUGH, ready = false)
+        val params = overlay.layoutParams as WindowManager.LayoutParams
+        assertEquals(listOf(overlay), windows.views)
+        assertEquals(0f, params.alpha, 0f)
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        assertNull(touch.callback)
+
+        service.setPreviewReady(true)
+        overlay.viewTreeObserver.dispatchOnPreDraw()
+        assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, params.type)
+        assertEquals(1f, params.alpha, 0f)
+        assertEquals(Color.BLACK, (overlay.background as ColorDrawable).color)
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
+        assertEquals(originalFlags, service.serviceInfo.flags)
+        assertEquals(originalEvents, service.serviceInfo.eventTypes)
+        assertNull(touch.callback)
+        assertEquals(registrations, touch.registrations)
+
+        val close = assertCloseWindowAt(160, 90)
+        close.measure(
+            View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY)
+        )
+        close.layout(0, 0, 120, 120)
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(0, 50, action, 60f, 60f, 0)
+            try {
+                assertTrue(close.dispatchTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+        }
+        idle()
+        assertEquals(1, closeCount)
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        assertEquals(0, touch.delegations)
+        service.hideMirror()
+        assertTrue(windows.views.isEmpty())
+        assertNull(touch.callback)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun passThroughCloseWindowFollowsFixedCornersInsetsAndPreviewRecovery() {
+        setTouchExplorationEnabled(false)
+        for (corner in CloseButtonPosition.entries) {
+            UserSettings.closeButtonPosition.value = corner
+            showMirror(TouchMode.PASSTHROUGH)
+            val x = if (corner.gravity and Gravity.HORIZONTAL_GRAVITY_MASK == Gravity.RIGHT) {
+                160
+            } else {
+                40
+            }
+            val y = if (corner.gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.TOP) 90 else 310
+            assertCloseWindowAt(x, y)
+        }
+
+        UserSettings.closeButtonPosition.value = CloseButtonPosition.BOTTOM_RIGHT
+        showMirror(TouchMode.PASSTHROUGH)
+        val close = assertCloseWindowAt(160, 310)
+        setScreenSize(470, 320)
+        val nav = WindowInsets.Type.navigationBars()
+        val cutout = WindowInsets.Type.displayCutout()
+        val systemOverlays = WindowInsets.Type.systemOverlays()
+        displayInsets = WindowInsets.Builder()
+            .setInsets(nav, Insets.of(48, 0, 0, 0))
+            .setInsets(cutout, Insets.of(0, 0, 36, 0))
+            .setInsets(systemOverlays, Insets.of(0, 0, 0, 40))
+            .setVisible(nav, true)
+            .setVisible(cutout, true)
+            .setVisible(systemOverlays, true)
+            .build()
+        overlay.dispatchApplyWindowInsets(WindowInsets.Builder().build())
+        layoutOverlay(width = 470, height = 320)
+        overlay.viewTreeObserver.dispatchOnPreDraw()
+        assertSame(close, assertCloseWindowAt(274, 120))
+
+        service.setPreviewReady(false)
+        assertEquals(listOf(overlay), windows.views)
+        assertEquals(0f, (overlay.layoutParams as WindowManager.LayoutParams).alpha, 0f)
+        overlay.replacePreview()
+        layoutOverlay(width = 470, height = 320)
+        UserSettings.touchMode.value = TouchMode.REMAPPED
+        service.setPreviewReady(true)
+        overlay.viewTreeObserver.dispatchOnPreDraw()
+        assertSame(close, assertCloseWindowAt(274, 120))
+        assertNull(touch.callback)
+        assertEquals(0, service.serviceInfo.flags and
+            AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        service.hideMirror()
+        assertTrue(windows.views.isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun passThroughCloseAndAndroidProjectionStopReleaseBothWindowsAndCapture() {
+        UserSettings.touchMode.value = TouchMode.PASSTHROUGH
+        UserSettings.keepScreenOn.value = true
+        setTouchExplorationEnabled(false)
+        for (closeByButton in listOf(true, false)) {
+            withProjection { mirror, projection ->
+                overlay.viewTreeObserver.dispatchOnPreDraw()
+                val close = windows.views.filterIsInstance<ImageButton>().single()
+                val display = projection.displays.single()
+                val surface = display.surface
+                assertEquals(2, windows.views.size)
+                assertNull(touch.callback)
+                if (closeByButton) {
+                    assertTrue(close.performClick())
+                } else {
+                    projection.notifyStop()
+                    idle()
+                }
+                assertTrue(shadowOf(mirror).isStoppedBySelf)
+                assertTrue(windows.views.isEmpty())
+                assertFalse(surface.isValid)
+                assertEquals(1, projection.displays.size)
+                assertEquals(1, projection.stopCount)
+                assertEquals(0, service.serviceInfo.flags and
+                    AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE)
+            }
+        }
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun passThroughCaptureFailureAfterRotationRemovesTheControlAndReleasesCapture() {
+        UserSettings.touchMode.value = TouchMode.PASSTHROUGH
+        UserSettings.keepScreenOn.value = true
+        service.hideMirror()
+        setTouchExplorationEnabled(false)
+        withProjection { mirror, projection ->
+            val surface = projection.displays.single().surface
+            assertEquals(2, windows.views.size)
+            projection.resize(screenSize.height, screenSize.width)
+            idle()
+            assertEquals(listOf(overlay), windows.views)
+            assertEquals(0f, (overlay.layoutParams as WindowManager.LayoutParams).alpha, 0f)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+            assertTrue(shadowOf(mirror).isStoppedBySelf)
+            assertTrue(windows.views.isEmpty())
+            assertFalse(surface.isValid)
+            assertEquals(1, projection.displays.size)
+            assertNull(touch.callback)
+        }
+    }
+
+    @Test
+    fun passThroughAccessibilityDisconnectRemovesBothWindowsAndRequestsCaptureStop() {
+        UserSettings.touchMode.value = TouchMode.PASSTHROUGH
+        service.hideMirror()
+        setTouchExplorationEnabled(false)
+        withProjection { _, _ ->
+            assertEquals(2, windows.views.size)
+            service.onUnbind(Intent())
+            assertTrue(windows.views.isEmpty())
+            assertNull(MirrorInputService.connected)
+            assertNull(touch.callback)
+            assertEquals(
+                ComponentName(service, MirrorService::class.java),
+                shadowOf(service.application).nextStoppedService?.component
+            )
+        }
+    }
+
+    private fun assertCloseWindowAt(x: Int, y: Int): ImageButton {
+        assertEquals(2, windows.views.size)
+        val close = windows.views.filterIsInstance<ImageButton>().single()
+        val params = close.layoutParams as WindowManager.LayoutParams
+        assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, params.type)
+        assertEquals(120, params.width)
+        assertEquals(120, params.height)
+        assertEquals(x, params.x)
+        assertEquals(y, params.y)
+        assertEquals(0, params.fitInsetsTypes)
+        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL != 0)
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
+        assertEquals(service.getString(R.string.mirror_close_description), close.contentDescription)
+        return close
     }
 
     @Test
@@ -680,12 +881,15 @@ class MirrorInputServiceTest {
     }
 
     @Test
-    fun disabledTouchControlsConsumeInputButKeepCloseAvailable() {
-        UserSettings.touchControls.value = false
+    fun changingTheTouchModePreferenceDoesNotChangeAnActiveRemappedSession() {
+        UserSettings.touchMode.value = TouchMode.BLOCKED
         tap()
-        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        idle()
+        finish(acknowledgeReplay())
+        assertEquals(2, shadowOf(service).gesturesDispatched.size)
         tap(220f, 130f)
         assertEquals(1, closeCount)
+        assertEquals(2, shadowOf(service).gesturesDispatched.size)
     }
 
     @Test
@@ -775,7 +979,7 @@ class MirrorInputServiceTest {
     @Test
     fun waitingForAFrameLeavesInputAloneAndHidingThePreviewDelegatesTouches() {
         service.hideMirror()
-        val pending = MirrorOverlayView(service, {})
+        val pending = MirrorOverlayView(service, TouchMode.REMAPPED, {})
         assertTrue(service.showMirror(pending) { screenSize })
         assertEquals(0f, (pending.layoutParams as WindowManager.LayoutParams).alpha, 0f)
         assertNull(touch.callback)
@@ -833,7 +1037,7 @@ class MirrorInputServiceTest {
     fun previewStaysHiddenUntilAndroidEnablesTouchExploration() {
         service.hideMirror()
         setTouchExplorationEnabled(false)
-        val pending = MirrorOverlayView(service, {})
+        val pending = MirrorOverlayView(service, TouchMode.REMAPPED, {})
         assertTrue(service.showMirror(pending) { screenSize })
         service.setPreviewReady(true)
         val params = pending.layoutParams as WindowManager.LayoutParams
@@ -851,7 +1055,7 @@ class MirrorInputServiceTest {
         service.hideMirror()
         UserSettings.keepScreenOn.value = true
         setTouchExplorationEnabled(false)
-        val pending = MirrorOverlayView(service, {})
+        val pending = MirrorOverlayView(service, TouchMode.REMAPPED, {})
         assertTrue(service.showMirror(pending) { screenSize })
         service.setPreviewReady(true)
         assertEquals(0f, (pending.layoutParams as WindowManager.LayoutParams).alpha, 0f)
@@ -900,24 +1104,27 @@ class MirrorInputServiceTest {
     fun oldServiceCapabilitiesCannotStartAnUntouchableMirror() {
         service.hideMirror()
         service.serviceInfo = AccessibilityServiceInfo()
-        assertTrue(service.showMirror(MirrorOverlayView(service, {})) { screenSize })
+        assertTrue(service.showMirror(MirrorOverlayView(service, TouchMode.REMAPPED, {})) { screenSize })
         service.setPreviewReady(true)
         assertTrue(windows.views.isEmpty())
     }
 
     @Test
-    fun missingAccessibilityStopsWhenTouchControlsAreEnabled() {
+    fun missingAccessibilityStopsBothAccessibilityHostedModesBeforeCapture() {
         service.hideMirror()
         assertTrue(MirrorInputService.connected == null)
-        val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
-        val mirrorService = mirrorController.get()
-        try {
-            mirrorService.onStartCommand(startIntent(mirrorService), 0, 1)
-            assertTrue(shadowOf(mirrorService).isStoppedBySelf)
-            assertTrue(projectionManager(mirrorService).projections.isEmpty())
-            assertTrue(windows.views.isEmpty())
-        } finally {
-            mirrorController.destroy()
+        for (mode in listOf(TouchMode.REMAPPED, TouchMode.PASSTHROUGH)) {
+            UserSettings.touchMode.value = mode
+            val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
+            val mirrorService = mirrorController.get()
+            try {
+                mirrorService.onStartCommand(startIntent(mirrorService), 0, 1)
+                assertTrue(shadowOf(mirrorService).isStoppedBySelf)
+                assertTrue(projectionManager(mirrorService).projections.isEmpty())
+                assertTrue(windows.views.isEmpty())
+            } finally {
+                mirrorController.destroy()
+            }
         }
     }
 
@@ -977,7 +1184,8 @@ class MirrorInputServiceTest {
     fun viewOnlyModeStaysOpaqueAndBlocksTheHiddenAppWithoutAccessibility() {
         service.hideMirror()
         assertTrue(MirrorInputService.connected == null)
-        UserSettings.touchControls.value = false
+        UserSettings.touchMode.value = TouchMode.BLOCKED
+        ShadowSettings.setCanDrawOverlays(true)
         val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
         val mirrorService = mirrorController.get()
         val mirrorWindows: ShadowWindowManagerImpl = Shadow.extract(
@@ -1054,9 +1262,10 @@ class MirrorInputServiceTest {
         )
     }
 
-    private fun showMirror() {
+    private fun showMirror(mode: TouchMode = TouchMode.REMAPPED, ready: Boolean = true) {
         val view = MirrorOverlayView(
             service,
+            touchMode = mode,
             onClose = { closeCount++ },
             onPreviewChanged = { service.invalidateTouchTarget() },
             displayMetrics = {
@@ -1064,11 +1273,12 @@ class MirrorInputServiceTest {
             }
         )
         assertTrue(service.showMirror(view) { screenSize })
-        service.setPreviewReady(true)
+        if (ready) service.setPreviewReady(true)
         idle()
         overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
         texture = overlay.texture
         layoutOverlay()
+        if (mode == TouchMode.PASSTHROUGH) overlay.viewTreeObserver.dispatchOnPreDraw()
     }
 
     private fun setScreenSize(width: Int, height: Int) {
@@ -1107,6 +1317,8 @@ class MirrorInputServiceTest {
         ReflectionHelpers.callInstanceMethod<Unit>(service, "onServiceConnected")
         val mirrorController = Robolectric.buildService(MirrorService::class.java).create()
         val mirror = mirrorController.get()
+        val manager = projectionManager(mirror)
+        val previousProjections = manager.projections.size
         val output = SurfaceTexture(false)
         try {
             mirror.onStartCommand(startIntent(mirror), 0, 1)
@@ -1117,7 +1329,8 @@ class MirrorInputServiceTest {
             texture.setSurfaceTextureForTest(output)
             texture.surfaceTextureListener!!.onSurfaceTextureAvailable(output, texture.width, texture.height)
             markFrameReady(output)
-            val projection = projectionManager(mirror).projections.single()
+            assertEquals(previousProjections + 1, manager.projections.size)
+            val projection = manager.projections.last()
             assertEquals(1, projection.displays.size)
             run(mirror, projection)
         } finally {
@@ -1211,6 +1424,7 @@ class MirrorInputServiceTest {
     class TouchControllerShadow {
         var callback: TouchInteractionController.Callback? = null
         var delegations = 0
+        var registrations = 0
 
         // Robolectric invokes these implementations through the matching Android APIs.
         @Suppress("unused")
@@ -1219,6 +1433,7 @@ class MirrorInputServiceTest {
             executor: Executor?,
             callback: TouchInteractionController.Callback
         ) {
+            registrations++
             this.callback = callback
         }
 

@@ -4,10 +4,11 @@
     <string name="instructions_title">Instructions</string>
     <string name="notes_title">Notes</string>
 
-    <string name="help_overlay_step">1. Open Settings and grant %1$s the overlay permission. This is for displaying an overlay over other apps.</string>
+    <string name="help_overlay_step">1. Open Settings and choose a Touch mode. For Blocked mode,
+        grant %1$s the overlay permission.</string>
     <string name="help_notification_step">2. Grant %1$s the notification permission (optional). Tapping on the notification will close the overlay and return you to this app.</string>
-    <string name="help_accessibility_step">3. For touch controls, enable &quot;Middor Touch&quot;
-        in Android Accessibility settings. Skip this for view-only mirroring.</string>
+    <string name="help_accessibility_step">3. For Remapped or Pass-through mode, enable
+        &quot;Middor Touch&quot; in Android Accessibility settings. Skip this for Blocked mode.</string>
     <string name="help_start_button_step">4. On the main screen, tap on the &quot;%1$s&quot; button.</string>
     <string name="help_single_app_step">5. Ensure that &quot;Single App&quot; is selected, then tap Start. Avoid the &quot;Entire Screen&quot; option, as this will also capture the overlay.</string>
     <string name="help_select_app_step">6. Select the application you want to mirror. This will launch the application, create the overlay and post a notification.</string>
@@ -15,12 +16,14 @@
         configured corner of the overlay (top right by default). Alternatively, you can pull down
         on your status bar and tap the notification.</string>
 
-    <string name="help_overlay_note">1. The opaque mirror blocks direct touches to the hidden
-        app. With touch controls enabled, taps, swipes, and multitouch gestures replay after
-        finger-up, not in real time. A new gesture can interrupt replay. Replay pauses while
-        the captured app is hidden or occupies only part of the screen. Touch feedback (off by
-        default), tap duration, and the close-button corner are adjustable in Settings. Restart
-        the mirror after changing settings.</string>
+    <string name="help_overlay_note">1. In Remapped mode, taps, swipes and multitouch gestures
+        follow the image transformation and replay after finger-up. New gestures can interrupt
+        replay. Replay pauses when the captured app is hidden or only fills part of the display.
+        Blocked mode consumes touches on the mirror. Pass-through mode delivers native touches
+        at their physical positions to the application beneath the mirror, not the corresponding
+        position in the mirrored image. Touch feedback and tap duration apply only in Remapped
+        mode. The close-button corner is adjustable in all modes. Restart the mirror after
+        changing settings.</string>
     <string name="help_remove_system_bars">2. Remove System Bars fits the mirror between the
         current system bars. The layout and matching crop follow device rotation while mirroring.</string>
     <string name="help_keep_screen_on">3. Keep screen on prevents automatic screen timeout
