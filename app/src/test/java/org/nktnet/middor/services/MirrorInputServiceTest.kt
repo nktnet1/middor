@@ -487,7 +487,7 @@ class MirrorInputServiceTest {
         texture = overlay.texture
         val output = SurfaceTexture(false)
         try {
-            texture.setSurfaceTexture(output)
+            texture.setSurfaceTextureForTest(output)
             texture.surfaceTextureListener!!.onSurfaceTextureAvailable(output, texture.width, texture.height)
             tap(80f, 180f)
             idle()
@@ -991,7 +991,7 @@ class MirrorInputServiceTest {
             assertEquals(1, manager.projections.size)
             val viewOnly = mirrorWindows.views.filterIsInstance<MirrorOverlayView>().single()
             layoutOverlay(viewOnly)
-            viewOnly.texture.setSurfaceTexture(output)
+            viewOnly.texture.setSurfaceTextureForTest(output)
             viewOnly.texture.surfaceTextureListener!!.onSurfaceTextureAvailable(
                 output, viewOnly.texture.width, viewOnly.texture.height
             )
@@ -1114,7 +1114,7 @@ class MirrorInputServiceTest {
             overlay = windows.views.filterIsInstance<MirrorOverlayView>().single()
             layoutOverlay()
             texture = overlay.getChildAt(0) as TextureView
-            texture.setSurfaceTexture(output)
+            texture.setSurfaceTextureForTest(output)
             texture.surfaceTextureListener!!.onSurfaceTextureAvailable(output, texture.width, texture.height)
             markFrameReady(output)
             val projection = projectionManager(mirror).projections.single()

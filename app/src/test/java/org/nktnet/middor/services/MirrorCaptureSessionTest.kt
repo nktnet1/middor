@@ -1,5 +1,3 @@
-@file:Suppress("UsePropertyAccessSyntax")
-
 package org.nktnet.middor.services
 
 import android.graphics.Point
@@ -300,7 +298,7 @@ class MirrorCaptureSessionTest {
     private fun texture() = SurfaceTexture(false).also { textures.add(it) }
 
     private fun available(width: Int, height: Int) = texture().also {
-        preview.setSurfaceTexture(it)
+        preview.setSurfaceTextureForTest(it)
         session.onSurfaceTextureAvailable(it, width, height)
     }
 
@@ -339,11 +337,14 @@ class MirrorCaptureSessionTest {
         var size: Size? = null
             private set
 
+        // Robolectric invokes these protected methods through the matching Android APIs.
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun setDefaultBufferSize(width: Int, height: Int) {
             size = Size(width, height)
         }
 
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun getTimestamp(): Long = frameTimestamp
     }
