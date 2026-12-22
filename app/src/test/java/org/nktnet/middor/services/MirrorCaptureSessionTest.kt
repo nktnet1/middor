@@ -289,9 +289,12 @@ class MirrorCaptureSessionTest {
         failed.onSurfaceTextureAvailable(st, 400, 800)
         assertFalse(attempted.single().isValid)
         assertEquals(1, failures.size)
+        assertTrue(failures.single() is IllegalStateException)
+        assertEquals("Could not create virtual display", failures.single().message)
         failed.onCapturedContentResize(800, 400)
         failed.onSurfaceTextureAvailable(texture(), 800, 400)
         assertEquals(1, attempted.size)
+        assertEquals(1, failures.size)
         failed.close()
     }
 
