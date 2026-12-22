@@ -6,7 +6,6 @@ import android.accessibilityservice.TouchInteractionController
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.graphics.Point
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -225,11 +224,12 @@ class MirrorInputService : AccessibilityService() {
         if (!texture.isShown || texture.windowVisibility != View.VISIBLE) return null
         val display = texture.display ?: return null
         if (display.displayId != Display.DEFAULT_DISPLAY) return null
-        val screen = Point().also { display.getRealSize(it) }
+        val screen = windowManager.maximumWindowMetrics.bounds
         // MediaProjection reports dimensions without the window's location. The source
         // bounds are only known when the captured window fills this display.
-        if (capture.width != screen.x || capture.height != screen.y) return null
-        return MirrorTouchSession.Target(Rect(0, 0, screen.x, screen.y), display.rotation)
+        if (screen.isEmpty || screen.left != 0 || screen.top != 0) return null
+        if (capture.width != screen.width() || capture.height != screen.height()) return null
+        return MirrorTouchSession.Target(Rect(screen), display.rotation)
     }
 
     fun hideMirror() {

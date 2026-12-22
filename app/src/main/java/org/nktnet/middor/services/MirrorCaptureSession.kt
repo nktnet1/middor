@@ -197,9 +197,7 @@ internal class MirrorCaptureSession(
                 val output = Surface(st)
                 surface = output
                 if (existing == null) {
-                    display = checkNotNull(
-                        createDisplay(size.width, size.height, density, output)
-                    ) { "Unable to create mirror virtual display" }
+                    display = createDisplay(size.width, size.height, density, output)
                     Log.d(TAG, "Created virtual display at $size density=$density")
                 } else {
                     existing.surface = output

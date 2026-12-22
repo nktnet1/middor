@@ -1,3 +1,5 @@
+@file:Suppress("unused", "unused")
+
 package org.nktnet.middor.services
 
 import android.app.Activity
@@ -19,7 +21,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.ImageButton
-import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,6 +43,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowSurface
 import org.robolectric.shadows.ShadowWindowManagerImpl
+import java.time.Duration
 
 /** Exercises the actual foreground service, overlay and projection callback wiring. */
 @RunWith(RobolectricTestRunner::class)

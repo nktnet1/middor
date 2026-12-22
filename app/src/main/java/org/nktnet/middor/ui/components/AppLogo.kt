@@ -18,7 +18,7 @@ import org.nktnet.middor.R
 @Composable
 fun AppLogo() {
     val configuration = LocalConfiguration.current
-    val (painterRes, modifier) = if (
+    val [painterRes, modifier] = if (
         configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     ) {
         R.drawable.monochrome_long_icon to Modifier.width(200.dp).aspectRatio(1.8f)

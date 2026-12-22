@@ -367,6 +367,19 @@ class MirrorInputServiceTest {
 
     @Test
     @Config(sdk = [34, 36])
+    fun replayTargetUsesMaximumWindowBoundsAndRejectsUnknownOrigins() {
+        val bounds = Rect(0, 0, 300, 450)
+        setMaximumBounds(bounds)
+        assertEquals(bounds, replayTarget(Size(300, 450))?.bounds)
+        assertEquals(texture.display.rotation, replayTarget(Size(300, 450))?.rotation)
+        assertNull(replayTarget(screenSize))
+
+        setMaximumBounds(Rect(20, 0, 320, 450))
+        assertNull(replayTarget(Size(300, 450)))
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
     fun onlyVisibleFullScreenCaptureCanReplayAndCloseRemainsAvailable() = withProjection { mirror, projection ->
         val gestures = shadowOf(service).gesturesDispatched
         tap(80f, 170f)
@@ -1068,7 +1081,26 @@ class MirrorInputServiceTest {
             setRealWidth(width)
             setRealHeight(height)
         }
+        setMaximumBounds(Rect(0, 0, width, height))
     }
+
+    private fun setMaximumBounds(bounds: Rect) {
+        // Window metrics use the context's window configuration rather than ShadowDisplay.
+        val configuration = ReflectionHelpers.getField<Any>(
+            service.resources.configuration, "windowConfiguration"
+        )
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            configuration, "setMaxBounds", ClassParameter.from(Rect::class.java, bounds)
+        )
+        assertEquals(bounds, service.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds)
+    }
+
+    private fun replayTarget(capture: Size): MirrorTouchSession.Target? =
+        ReflectionHelpers.callInstanceMethod(
+            service, "fullScreenTarget",
+            ClassParameter.from(TextureView::class.java, texture),
+            ClassParameter.from(Size::class.java, capture)
+        )
 
     private fun withProjection(run: (MirrorService, MirrorServiceTest.ProjectionShadow) -> Unit) {
         service.hideMirror()
@@ -1150,13 +1182,13 @@ class MirrorInputServiceTest {
         if (action == MotionEvent.ACTION_DOWN) {
             touch.state(TouchInteractionController.STATE_TOUCH_INTERACTING)
         }
-        val properties = pointers.map { (id, _) ->
+        val properties = pointers.map { [id, _] ->
             MotionEvent.PointerProperties().apply {
                 this.id = id
                 toolType = MotionEvent.TOOL_TYPE_FINGER
             }
         }.toTypedArray()
-        val coordinates = pointers.map { (_, x) ->
+        val coordinates = pointers.map { [_, x] ->
             MotionEvent.PointerCoords().apply {
                 this.x = x
                 y = 250f

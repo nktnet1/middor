@@ -1,3 +1,5 @@
+@file:Suppress("UsePropertyAccessSyntax")
+
 package org.nktnet.middor.services
 
 import android.graphics.Point

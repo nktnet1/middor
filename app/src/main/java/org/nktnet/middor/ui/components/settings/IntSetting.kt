@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -72,6 +73,14 @@ fun IntSetting(
     }
 
     if (showDialog) {
+        val sliderState = remember(safeMin, safeMax, steps) {
+            SliderState(
+                steps = steps,
+                trackRange = safeMin.toFloat()..safeMax.toFloat()
+            ).apply {
+                this.value = draftValue.toFloat()
+            }
+        }
         Dialog(onDismissRequest = { showDialog = false }) {
             Column(
                 modifier = Modifier
@@ -91,6 +100,7 @@ fun IntSetting(
                             textValue = newText
                             newText.toIntOrNull()?.let {
                                 draftValue = it.coerceIn(safeMin, safeMax)
+                                sliderState.value = draftValue.toFloat()
                             }
                         }
                     },
@@ -98,13 +108,12 @@ fun IntSetting(
                 )
                 Spacer(Modifier.height(16.dp))
                 Slider(
-                    value = draftValue.toFloat(),
+                    state = sliderState,
                     onValueChange = {
                         draftValue = it.toInt().coerceIn(safeMin, safeMax)
+                        sliderState.value = draftValue.toFloat()
                         textValue = draftValue.toString()
                     },
-                    valueRange = safeMin.toFloat()..safeMax.toFloat(),
-                    steps = steps,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp)
