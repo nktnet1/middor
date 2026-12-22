@@ -66,7 +66,8 @@ fun LandingScreen(
     var countdownRunnable by remember { mutableStateOf<Runnable?>(null) }
 
     fun startMirrorOverlay() {
-        if (UserSettings.touchControls.value && !MirrorInputService.isEnabled(context)) {
+        val mode = UserSettings.touchMode.value
+        if (mode.requiresAccessibility && !MirrorInputService.isEnabled(context)) {
             ToastManager.show(
                 context,
                 resources.getString(R.string.settings_accessibility_permission_error)
@@ -74,14 +75,14 @@ fun LandingScreen(
             navController.navigate(Screen.Settings.route)
             return
         }
-        if (UserSettings.touchControls.value && MirrorInputService.connected == null) {
+        if (mode.requiresAccessibility && MirrorInputService.connected == null) {
             ToastManager.show(
                 context,
                 resources.getString(R.string.settings_accessibility_not_connected)
             )
             return
         }
-        if (!Settings.canDrawOverlays(context)) {
+        if (mode.requiresOverlayPermission && !Settings.canDrawOverlays(context)) {
             ToastManager.show(
                 context,
                 resources.getString(

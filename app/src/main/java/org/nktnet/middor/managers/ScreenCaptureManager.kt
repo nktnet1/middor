@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
@@ -36,9 +37,20 @@ class ScreenCaptureManager(
         }
 
     fun requestCapture() {
-        if (UserSettings.touchControls.value && MirrorInputService.connected == null) {
+        val mode = UserSettings.touchMode.value
+        if (mode.requiresAccessibility && MirrorInputService.connected == null) {
             ToastManager.show(
                 activity, activity.getString(R.string.settings_accessibility_not_connected)
+            )
+            return
+        }
+        if (mode.requiresOverlayPermission && !Settings.canDrawOverlays(activity)) {
+            ToastManager.show(
+                activity,
+                activity.getString(
+                    R.string.settings_overlay_permission_error,
+                    activity.getString(R.string.app_name)
+                )
             )
             return
         }

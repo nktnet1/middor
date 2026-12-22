@@ -24,28 +24,34 @@ relies on the single app screen sharing feature.
 For more details, see
 [Android 14 - App Screen Sharing](https://developer.android.com/about/versions/14/features/app-screen-sharing).
 
-## Touch controls
+## Touch mode
 
-To tap, swipe, or use multitouch on the mirror, turn on **Enable Touch Controls**
-in Settings and enable **Middor Touch** in Android Accessibility settings.
-Gestures follow flips and rotations and replay when you lift your fingers.
-Touch controls are optional for view-only mirroring.
+Choose **Touch mode** in Settings before mirroring:
+
+- **Remapped** (default): gestures follow flips and rotations and replay when
+  you lift your fingers.
+- **Blocked**: view-only mirroring.
+- **Pass-through**: interact directly with the screen beneath the mirror
+  using the original touch positions.
+
+For Remapped and Pass-through, enable **Middor Touch** in Android
+Accessibility settings.
 
 For usage instructions, see [Discussion #2](https://github.com/nktnet1/middor/discussions/2).
 
 ## Keep screen on
 
 Enable **Keep screen on** in Settings before starting the mirror to prevent
-automatic screen timeout while mirroring, with or without touch controls.
+automatic screen timeout while mirroring in any touch mode.
 It is disabled by default. Stopping the mirror restores normal screen timeout
 behaviour, and you can still lock your device manually.
 
 ## Permissions
 
-- <b>SYSTEM_ALERT_WINDOW</b>: to draw a mirror overlay on top of other apps
+- <b>SYSTEM_ALERT_WINDOW</b>: to draw the mirror overlay in Blocked mode
 - <b>FOREGROUND_SERVICE</b>: to run the mirror service continuously while the overlay is active
 - <b>FOREGROUND_SERVICE_MEDIA_PROJECTION</b>: for capturing the screen content of the underlying app
-- <b>BIND_ACCESSIBILITY_SERVICE</b>: (optional) for touch controls with user-enabled gesture replay
+- <b>BIND_ACCESSIBILITY_SERVICE</b>: for Middor Touch in Remapped and Pass-through modes
 - <b>POST_NOTIFICATIONS</b>: (optional) to display the mirror service notification with additional actions
 
 ## Contact

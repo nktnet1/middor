@@ -37,9 +37,10 @@ fun IntSetting(
     max: Int,
     steps: Int = 1,
     info: String,
+    enabled: Boolean = true,
     onValueChange: (Int) -> Unit
 ) {
-    var showDialog by remember { mutableStateOf(false) }
+    var showDialog by remember(enabled) { mutableStateOf(false) }
     val safeMin = min.coerceAtLeast(0)
     val safeMax = max.coerceAtLeast(safeMin + 1)
 
@@ -54,6 +55,7 @@ fun IntSetting(
         ) {
             SettingLabel(label, modifier = Modifier.weight(1f), info = info)
             TextButton(
+                enabled = enabled,
                 onClick = {
                     draftValue = value.coerceIn(safeMin, safeMax)
                     textValue = draftValue.toString()
@@ -72,7 +74,7 @@ fun IntSetting(
         }
     }
 
-    if (showDialog) {
+    if (showDialog && enabled) {
         val sliderState = remember(safeMin, safeMax, steps) {
             SliderState(
                 steps = steps,

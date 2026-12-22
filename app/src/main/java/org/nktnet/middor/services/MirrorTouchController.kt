@@ -63,7 +63,7 @@ internal class MirrorTouchController(
             }
             return
         }
-        if (!UserSettings.touchControls.value || mapper == null) return
+        if (mapper == null) return
         overlay.showTouch(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> addPointer(event, event.actionIndex)

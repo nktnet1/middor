@@ -33,7 +33,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Optional, user-enabled gesture replay only. No accessibility node content access. -->
+        <!-- User-enabled mirror overlays and Remapped gesture replay. No accessibility node access. -->
         <service
             android:name=".services.MirrorInputService"
             android:label="@string/accessibility_service_label"

@@ -23,6 +23,7 @@ import android.view.WindowMetrics
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import org.nktnet.middor.R
+import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
 import org.nktnet.middor.utils.MirrorUtils
 
@@ -30,6 +31,7 @@ import org.nktnet.middor.utils.MirrorUtils
 @SuppressLint("ViewConstructor") // The services create this view with its close action.
 internal class MirrorOverlayView(
     context: Context,
+    val touchMode: TouchMode,
     private val onClose: () -> Unit,
     private val onPreviewChanged: () -> Unit = {},
     private val displayMetrics: () -> WindowMetrics = {
@@ -52,11 +54,16 @@ internal class MirrorOverlayView(
     private var displayLayout: DisplayLayout? = null
     private val windowBounds = Rect()
     private val windowLocation = IntArray(2)
-    private val windowLayoutListener = ViewTreeObserver.OnPreDrawListener { fitWindowToDisplay() }
+    var onCloseLayoutChanged: (() -> Unit)? = null
+    private val windowLayoutListener = ViewTreeObserver.OnPreDrawListener {
+        val ready = fitWindowToDisplay()
+        onCloseLayoutChanged?.invoke()
+        ready
+    }
     private var viewSize = Size(0, 0)
     private var captureSize = Size(0, 0)
     private val feedback = TouchFeedbackView(context)
-    private val close = ImageButton(context).apply {
+    val closeButton = ImageButton(context).apply {
         contentDescription = context.getString(R.string.mirror_close_description)
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -65,20 +72,28 @@ internal class MirrorOverlayView(
         setImageResource(R.drawable.close_24px)
         setColorFilter(Color.WHITE)
     }
+    // Pass-through uses the same corner layout but hosts the button in its own small window.
+    private val closeAnchor = if (touchMode == TouchMode.PASSTHROUGH) {
+        View(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+    } else {
+        closeButton
+    }
 
     init {
         setBackgroundColor(Color.BLACK)
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(feedback, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        close.setOnClickListener { closeMirror() }
+        closeButton.setOnClickListener { closeMirror() }
         val corner = UserSettings.closeButtonPosition.value.gravity
-        addView(close, LayoutParams(120, 120, corner).apply {
+        addView(closeAnchor, LayoutParams(120, 120, corner).apply {
             setMargins(CLOSE_MARGIN, minimumTopMargin, CLOSE_MARGIN, CLOSE_MARGIN)
         })
         // View-only mode must consume touches instead of sending them to the hidden app.
-        setOnTouchListener { view, event ->
-            if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
-            true
+        if (touchMode == TouchMode.BLOCKED) {
+            setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+                true
+            }
         }
     }
 
@@ -120,7 +135,7 @@ internal class MirrorOverlayView(
         if (params.alpha == alpha) return
         params.alpha = alpha
         val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        params.flags = if (visible && params.type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) {
+        params.flags = if (visible && touchMode == TouchMode.BLOCKED) {
             params.flags and flag.inv()
         } else {
             params.flags or flag
@@ -208,7 +223,7 @@ internal class MirrorOverlayView(
     }
 
     private fun positionClose(safe: Insets, padding: Insets) {
-        val params = close.layoutParams as LayoutParams
+        val params = closeAnchor.layoutParams as LayoutParams
         val left = CLOSE_MARGIN + (safe.left - padding.left).coerceAtLeast(0)
         val top = maxOf(minimumTopMargin, CLOSE_MARGIN + safe.top - padding.top)
         val right = CLOSE_MARGIN + (safe.right - padding.right).coerceAtLeast(0)
@@ -217,7 +232,7 @@ internal class MirrorOverlayView(
             params.rightMargin != right || params.bottomMargin != bottom
         ) {
             params.setMargins(left, top, right, bottom)
-            close.layoutParams = params
+            closeAnchor.layoutParams = params
         }
     }
 
@@ -233,9 +248,22 @@ internal class MirrorOverlayView(
 
     fun containsClose(rawX: Float, rawY: Float): Boolean {
         val location = IntArray(2)
-        close.getLocationOnScreen(location)
-        return rawX >= location[0] && rawX < location[0] + close.width &&
-            rawY >= location[1] && rawY < location[1] + close.height
+        closeAnchor.getLocationOnScreen(location)
+        return rawX >= location[0] && rawX < location[0] + closeAnchor.width &&
+            rawY >= location[1] && rawY < location[1] + closeAnchor.height
+    }
+
+    /** The separately touchable button follows the same inset-aware layout as the other modes. */
+    fun closeWindowBounds(): Rect? {
+        val layout = displayLayout ?: return null
+        if (!isAttachedToWindow || closeAnchor.isLayoutRequested ||
+            closeAnchor.width <= 0 || closeAnchor.height <= 0
+        ) return null
+        val location = IntArray(2)
+        closeAnchor.getLocationOnScreen(location)
+        val left = location[0] - layout.bounds.left
+        val top = location[1] - layout.bounds.top
+        return Rect(left, top, left + closeAnchor.width, top + closeAnchor.height)
     }
 
     fun containsInput(rawX: Float, rawY: Float): Boolean {

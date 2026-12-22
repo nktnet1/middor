@@ -13,6 +13,7 @@ fun BooleanSetting(
     label: String,
     checked: Boolean,
     info: String,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -23,6 +24,7 @@ fun BooleanSetting(
         SettingLabel(label, modifier = Modifier.weight(1f), info = info)
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange
         )
     }
