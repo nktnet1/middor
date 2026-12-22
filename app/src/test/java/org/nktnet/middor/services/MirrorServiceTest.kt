@@ -19,7 +19,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.ImageButton
-import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,6 +41,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowSurface
 import org.robolectric.shadows.ShadowWindowManagerImpl
+import java.time.Duration
 
 /** Exercises the actual foreground service, overlay and projection callback wiring. */
 @RunWith(RobolectricTestRunner::class)
@@ -354,7 +354,7 @@ class MirrorServiceTest {
 
     private fun available(w: Int, h: Int) = texture().also {
         layout(w, h)
-        textureView().setSurfaceTexture(it)
+        textureView().setSurfaceTextureForTest(it)
         listener().onSurfaceTextureAvailable(it, w, h)
     }
 
@@ -403,6 +403,8 @@ class MirrorServiceTest {
     class ProjectionManagerShadow {
         val projections = mutableListOf<ProjectionShadow>()
 
+        // Robolectric invokes this protected method through the matching Android API.
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun getMediaProjection(resultCode: Int, data: Intent): MediaProjection? {
             if (resultCode != Activity.RESULT_OK) return null
@@ -421,12 +423,15 @@ class MirrorServiceTest {
         var stopCount = 0
             private set
 
+        // Robolectric invokes these protected methods through the matching Android APIs.
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun registerCallback(callback: MediaProjection.Callback, handler: Handler) {
             this.callback = callback
             this.handler = handler
         }
 
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun createVirtualDisplay(name: String, width: Int, height: Int, density: Int,
                                            flags: Int, surface: Surface,
@@ -439,6 +444,7 @@ class MirrorServiceTest {
                 .also { displays.add(it) }
         }
 
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun stop() {
             stopCount++

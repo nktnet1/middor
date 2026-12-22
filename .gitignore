@@ -7,7 +7,9 @@
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
-/.idea/inspectionProfiles
+/.idea/inspectionProfiles/*
+!/.idea/inspectionProfiles/Middor_Custom_Profile.xml
+!/.idea/inspectionProfiles/profiles_settings.xml
 /.idea/misc.xml
 /.idea/markdown.xml
 /.idea/deploymentTargetSelector.xml

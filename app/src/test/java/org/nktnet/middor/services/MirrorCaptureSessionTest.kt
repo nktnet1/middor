@@ -289,16 +289,19 @@ class MirrorCaptureSessionTest {
         failed.onSurfaceTextureAvailable(st, 400, 800)
         assertFalse(attempted.single().isValid)
         assertEquals(1, failures.size)
+        assertTrue(failures.single() is IllegalStateException)
+        assertEquals("Could not create virtual display", failures.single().message)
         failed.onCapturedContentResize(800, 400)
         failed.onSurfaceTextureAvailable(texture(), 800, 400)
         assertEquals(1, attempted.size)
+        assertEquals(1, failures.size)
         failed.close()
     }
 
     private fun texture() = SurfaceTexture(false).also { textures.add(it) }
 
     private fun available(width: Int, height: Int) = texture().also {
-        preview.setSurfaceTexture(it)
+        preview.setSurfaceTextureForTest(it)
         session.onSurfaceTextureAvailable(it, width, height)
     }
 
@@ -337,11 +340,14 @@ class MirrorCaptureSessionTest {
         var size: Size? = null
             private set
 
+        // Robolectric invokes these protected methods through the matching Android APIs.
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun setDefaultBufferSize(width: Int, height: Int) {
             size = Size(width, height)
         }
 
+        @Suppress("unused", "ProtectedInFinal")
         @Implementation
         protected fun getTimestamp(): Long = frameTimestamp
     }

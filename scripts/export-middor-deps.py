@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export and verify Middor's Linux x86-64 build dependencies."""
+"""Export Middor's Linux x86-64 build dependencies, optionally verifying builds."""
 from __future__ import annotations
 
 import argparse
@@ -47,12 +47,33 @@ gradle.beforeProject { project ->
             project.tasks.names.sort().each { name ->
                 logger.lifecycle("EXPORT_TASK ${project.path == ':' ? '' : project.path}:${name}")
             }
+            if (project.path == ':app') {
+                def android = project.extensions.getByName('android')
+                logger.lifecycle("EXPORT_BUILD_TOOLS ${android.buildToolsVersion}")
+                logger.lifecycle("EXPORT_MIN_SDK ${android.defaultConfig.minSdk}")
+            }
         }
     }
     // Resolve external artifact files for every resolvable configuration.
     project.tasks.register('resolveExportDependencies') {
         doLast {
             def failures = []
+            def robolectricClasspath = []
+            if (project.path == ':app') {
+                // Resolve lazy SDK tool providers, including AGP's Maven AAPT2 binary.
+                def sdk = project.extensions.getByName('androidComponents').sdkComponents
+                def tools = sdk.bootClasspath.get().collect { it.asFile } + [
+                    sdk.adb.get().asFile,
+                    sdk.aidl.get().executable.get().asFile,
+                    sdk.aapt2.get().executable.get().asFile
+                ]
+                tools.each { file ->
+                    if (!file.isFile()) {
+                        throw new GradleException("Missing Android SDK dependency: ${file}")
+                    }
+                    logger.lifecycle("Resolved Android SDK dependency: ${file}")
+                }
+            }
             project.configurations.toList().findAll { it.canBeResolved }.sort { it.name }.each { configuration ->
                 def path = "${project.path == ':' ? '' : project.path}:${configuration.name}"
                 try {
@@ -60,6 +81,9 @@ gradle.beforeProject { project ->
                         componentFilter { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
                     }.files.files
                     logger.lifecycle("Resolved ${path}: ${files.size()} external artifacts")
+                    if (project.path == ':app' && configuration.name == 'debugUnitTestRuntimeClasspath') {
+                        robolectricClasspath = files.findAll { it.isFile() && it.name.endsWith('.jar') }
+                    }
                 } catch (Exception failure) {
                     logger.error("Failed to resolve ${path}", failure)
                     failures.add(path)
@@ -67,6 +91,14 @@ gradle.beforeProject { project ->
             }
             if (!failures.empty) {
                 throw new GradleException("Unresolved export configurations: ${failures.join(', ')}")
+            }
+            if (project.path == ':app') {
+                if (robolectricClasspath.empty) {
+                    throw new GradleException('Missing debug unit test JAR classpath')
+                }
+                new File(System.getenv('EXPORT_ROBO_CLASSPATH')).setText(
+                    robolectricClasspath.collect { it.absolutePath }.join(System.lineSeparator()), 'UTF-8'
+                )
             }
         }
     }
@@ -83,6 +115,40 @@ gradle.beforeProject { project ->
         if (System.getenv('EXPORT_OFFLINE') == '1') {
             systemProperty 'robolectric.offline', 'true'
             systemProperty 'robolectric.dependency.dir', System.getenv('EXPORT_ROBO_FLAT')
+        }
+    }
+}
+"""
+
+# Use the resolved Robolectric implementation to discover the SDK JAR versions.
+# These runtime downloads are not part of Gradle's test dependency configurations.
+ROBOLECTRIC_EXPORT = """\
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.TreeSet;
+import org.robolectric.plugins.DefaultSdkProvider;
+import org.robolectric.plugins.LegacyDependencyResolver;
+
+class ExportRobolectricSdks {
+    public static void main(String[] args) throws IOException {
+        int minSdk = Integer.parseInt(args[0]);
+        var cache = Path.of(System.getProperty("maven.repo.local")).toRealPath();
+        var provider = new DefaultSdkProvider(new LegacyDependencyResolver(System.getProperties()));
+        boolean resolved = false;
+        for (var sdk : new TreeSet<>(provider.getSdks())) {
+            if (!sdk.isSupported() || sdk.getApiLevel() < minSdk) {
+                continue;
+            }
+            var jar = sdk.getJarPath();
+            if (!Files.isRegularFile(jar) || !jar.toRealPath().startsWith(cache)) {
+                throw new IllegalStateException("Robolectric SDK not in export cache: " + jar);
+            }
+            System.out.println("Resolved Robolectric SDK " + sdk.getApiLevel() + ": " + jar);
+            resolved = true;
+        }
+        if (!resolved) {
+            throw new IllegalStateException("No supported Robolectric SDK at or above " + minSdk);
         }
     }
 }
@@ -187,7 +253,58 @@ def accept_repository_licenses(repository: ET.Element, sdk: Path, log: Path) -> 
             output.write(f"Accepted {name}: {checksum}\n")
 
 
-def install_sdk(root: Path, sdk_version: str, env: dict, output: Path) -> None:
+def sdk_installer(sdk: Path, env: dict) -> tuple[list, bool]:
+    tools = sdk / "cmdline-tools/latest"
+    android_cli = next(
+        (path for path in (tools / "bin/android", tools / "android") if os.access(path, os.X_OK)),
+        None,
+    )
+    if android_cli:
+        return [android_cli, "--no-metrics", f"--sdk={sdk}"], True
+    sdkmanager = tools / "bin/sdkmanager"
+    if not os.access(sdkmanager, os.X_OK):
+        raise ValueError("No Android SDK installer found")
+    # Older sdkmanager releases do not accept Android CLI's --no-metrics flag.
+    # Probe with metrics disabled where possible and retain the analytics opt-out.
+    help_result = subprocess.run(
+        [sdkmanager, "--no-metrics", "--help"], env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+    )
+    advertised = re.search(r"(?<![\w-])--no-metrics(?![\w-])", help_result.stdout)
+    rejected = re.search(r"(?im)^.*(?:unknown|unrecognized|invalid|unsupported).*--no-metrics",
+                         help_result.stdout)
+    metrics = ["--no-metrics"] if help_result.returncode == 0 and advertised and not rejected else []
+    return [sdkmanager, *metrics, f"--sdk_root={sdk}"], False
+
+
+def install_sdk_package(
+    installer: tuple[list, bool], candidates: list[tuple[str, Path]], env: dict, output: Path,
+) -> None:
+    prefix, android_cli = installer
+    if any(marker.is_file() for _, marker in candidates):
+        return
+    for channel, number in (("stable", 0), ("beta", 1), ("canary", 3)):
+        for package, marker in candidates:
+            say(f"Installing {package} from the {channel} channel...")
+            if android_cli:
+                flags = [] if channel == "stable" else [f"--{channel}"]
+                command = [*prefix, "sdk", "install", *flags, package]
+            else:
+                command = [*prefix, f"--channel={number}", "--install", package]
+            with subprocess.Popen(["yes"], stdout=subprocess.PIPE) as answers:
+                try:
+                    status = logged(
+                        command, output / "sdk-install.log", env=env, stdin=answers.stdout, append=True
+                    )
+                finally:
+                    answers.stdout.close()
+            if status == 0 and marker.is_file():
+                return
+    names = ", ".join(package for package, _ in candidates)
+    raise ValueError(f"Unable to install required Android SDK package: {names}. See sdk-install.log")
+
+
+def install_sdk(root: Path, sdk_version: str, env: dict, output: Path) -> tuple[list, bool]:
     say("Downloading Android SDK command-line tools...")
     sdk = root / "sdk"
     repository_xml = root / "sdk-repository.xml"
@@ -209,35 +326,18 @@ def install_sdk(root: Path, sdk_version: str, env: dict, output: Path) -> None:
     archive.unlink()
     accept_repository_licenses(repository, sdk, output / "sdk-licenses.log")
 
-    android_cli = next(
-        (path for path in (tools / "bin/android", tools / "android") if os.access(path, os.X_OK)),
-        None,
-    )
-    sdkmanager = tools / "bin/sdkmanager"
-    if android_cli is None and not os.access(sdkmanager, os.X_OK):
-        raise ValueError("No Android SDK installer found")
+    installer = sdk_installer(sdk, env)
     versions = [sdk_version]
     if sdk_version.endswith(".0"):
         versions.append(sdk_version.removesuffix(".0"))
-    for channel, number in (("stable", 0), ("beta", 1), ("canary", 3)):
-        for version in versions:
-            package = f"platforms;android-{version}"
-            say(f"Installing {package} from the {channel} channel...")
-            if android_cli:
-                flags = [] if channel == "stable" else [f"--{channel}"]
-                command = [android_cli, "--no-metrics", f"--sdk={sdk}", "sdk", "install", *flags, package]
-            else:
-                command = [sdkmanager, f"--sdk_root={sdk}", f"--channel={number}", "--install", package]
-            with subprocess.Popen(["yes"], stdout=subprocess.PIPE) as answers:
-                try:
-                    status = logged(
-                        command, output / "sdk-install.log", env=env, stdin=answers.stdout, append=True
-                    )
-                finally:
-                    answers.stdout.close()
-            if status == 0 and any((sdk / f"platforms/android-{v}/android.jar").is_file() for v in versions):
-                return
-    raise ValueError(f"Unable to install exact Android SDK platform {sdk_version}. See sdk-install.log")
+    install_sdk_package(
+        installer,
+        [(f"platforms;android-{version}", sdk / f"platforms/android-{version}/android.jar")
+         for version in versions],
+        env, output,
+    )
+    install_sdk_package(installer, [("platform-tools", sdk / "platform-tools/adb")], env, output)
+    return installer
 
 
 def prepare_worker(root: Path, source: Path, *, offline: bool) -> dict:
@@ -253,6 +353,7 @@ def prepare_worker(root: Path, source: Path, *, offline: bool) -> dict:
         "org.gradle.java.installations.auto-detect=false\n"
         "org.gradle.java.installations.auto-download=false\n"
         "org.gradle.java.installations.fromEnv=JAVA_HOME\n"
+        "org.gradle.vfs.watch=false\n"
         "kotlin.internal.collectFUSMetrics=false\n",
         encoding="utf-8",
     )
@@ -273,6 +374,7 @@ def prepare_worker(root: Path, source: Path, *, offline: bool) -> dict:
         TMPDIR=str(root / "tmp"),
         JAVA_TOOL_OPTIONS=f'-Duser.home="{user_home}" -Djava.io.tmpdir="{root / "tmp"}"',
         EXPORT_ROBO_MAVEN=str(root / "robolectric-maven"),
+        EXPORT_ROBO_CLASSPATH=str(root / "robolectric-classpath.txt"),
         EXPORT_ROBO_FLAT=str(root / "robolectric-flat"), EXPORT_OFFLINE="1" if offline else "0",
     )
     return env
@@ -315,7 +417,7 @@ def install_jdk(root: Path, exchange: Path, env: dict, output: Path) -> None:
 
 def gradle(root: Path, env: dict, jobs: int, log: Path, *tasks: str) -> int:
     return logged(
-        ["./gradlew", "--no-scan", "--no-daemon", "--no-configuration-cache", "--no-build-cache",
+        ["./gradlew", "--no-scan", "--no-daemon", "--no-watch-fs", "--no-configuration-cache", "--no-build-cache",
          f"--max-workers={jobs}", "--console=plain", "--warning-mode=all", "--stacktrace",
          "-Pkotlin.internal.collectFUSMetrics=false", "--init-script", root / "export.init.gradle", *tasks],
         log, env=env, cwd=root / "project",
@@ -334,17 +436,61 @@ def export_tasks(log: Path) -> list[str]:
     return [*formatting, *ASSEMBLE_TASKS, *variants, *tests, ":app:lint", *linters]
 
 
-def run_checks(root: Path, env: dict, jobs: int, output: Path, tasks: list[str], phase: str) -> int:
-    flags = ["--continue"]
+def export_sdk_requirements(log: Path) -> tuple[str, int]:
+    report = log.read_text(encoding="utf-8")
+    tools = re.findall(r"^EXPORT_BUILD_TOOLS (\d+\.\d+\.\d+(?:[- ]rc\d+)?)$", report, re.M)
+    levels = re.findall(r"^EXPORT_MIN_SDK (\d+)$", report, re.M)
+    if len(tools) != 1 or len(levels) != 1:
+        raise ValueError("Missing or ambiguous Android SDK requirements. See gradle-tasks.log")
+    return tools[0].replace(" ", "-"), int(levels[0])
+
+
+def prefetch_robolectric(root: Path, env: dict, output: Path, min_sdk: int, phase: str) -> int:
+    classpath = Path(env["EXPORT_ROBO_CLASSPATH"]).read_text(encoding="utf-8").splitlines()
+    if not classpath or any(not Path(jar).is_file() for jar in classpath):
+        raise ValueError("Missing resolved Robolectric classpath")
+    source = root / "ExportRobolectricSdks.java"
+    source.write_text(ROBOLECTRIC_EXPORT, encoding="utf-8")
+    # Cover the app's supported SDK range, including Robolectric's latest resource SDK,
+    # without hard-coding the artifact versions or parsing test annotations.
+    command = [
+        root / "jdk/bin/java", "-cp", os.pathsep.join(classpath),
+        f'-Dmaven.repo.local={env["EXPORT_ROBO_MAVEN"]}',
+        "-Drobolectric.dependency.repo.url=https://repo.maven.apache.org/maven2",
+    ]
     if phase == "offline":
-        flags += ["--offline", "-Pandroid.builder.sdkDownload=false"]
-    build = gradle(root, env, jobs, output / f"{phase}-build.log", *flags, *tasks)
-    resolve = gradle(
-        root, env, jobs, output / f"{phase}-resolve.log", *flags, "resolveExportDependencies"
+        command += [
+            "-Drobolectric.offline=true",
+            f'-Drobolectric.dependency.dir={env["EXPORT_ROBO_FLAT"]}',
+        ]
+    return logged(
+        [*command, source, str(min_sdk)], output / f"{phase}-robolectric.log", env=env,
+        cwd=root / "project",
     )
-    (output / f"{phase}-exit-code.txt").write_text(f"{build}\n", encoding="utf-8")
+
+
+def phase_flags(phase: str) -> list[str]:
+    flags = ["--continue", "-Pandroid.builder.sdkDownload=false"]
+    if phase == "offline":
+        flags.append("--offline")
+    return flags
+
+
+def resolve_dependencies(root: Path, env: dict, jobs: int, output: Path, phase: str, min_sdk: int) -> int:
+    resolve = gradle(
+        root, env, jobs, output / f"{phase}-resolve.log",
+        *phase_flags(phase), "resolveExportDependencies",
+    )
+    if not resolve:
+        resolve = prefetch_robolectric(root, env, output, min_sdk, phase)
     (output / f"{phase}-resolve-exit-code.txt").write_text(f"{resolve}\n", encoding="utf-8")
-    return build or resolve
+    return resolve
+
+
+def run_checks(root: Path, env: dict, jobs: int, output: Path, tasks: list[str], phase: str) -> int:
+    build = gradle(root, env, jobs, output / f"{phase}-build.log", *phase_flags(phase), *tasks)
+    (output / f"{phase}-exit-code.txt").write_text(f"{build}\n", encoding="utf-8")
+    return build
 
 
 def archives(root: Path) -> list[tuple[str, Path, str, tuple[str, ...]]]:
@@ -359,7 +505,7 @@ def archives(root: Path) -> list[tuple[str, Path, str, tuple[str, ...]]]:
     ]
 
 
-def warm_worker(exchange: Path, workspace: Path, jobs: int) -> None:
+def warm_worker(exchange: Path, workspace: Path, jobs: int, verify: bool = False) -> None:
     root = workspace / "warm"
     output = exchange / "out"
     env = prepare_worker(root, exchange / "source", offline=False)
@@ -367,16 +513,23 @@ def warm_worker(exchange: Path, workspace: Path, jobs: int) -> None:
     sdk_version = compile_sdk(root / "project")
     with (output / "export-info.txt").open("a", encoding="utf-8") as info:
         info.write(f"compileSdk={sdk_version}\n")
-    install_sdk(root, sdk_version, env, output)
+    installer = install_sdk(root, sdk_version, env, output)
 
-    say("Resolving and running the Middor build online...")
+    say("Discovering Gradle tasks and SDK requirements...")
     task_log = output / "gradle-tasks.log"
     if gradle(root, env, jobs, task_log, "listExportTasks"):
         raise ValueError("Gradle task discovery failed. See gradle-tasks.log")
     tasks = export_tasks(task_log)
     (output / "tasks.txt").write_text("\n".join(tasks) + "\n", encoding="utf-8")
-    if run_checks(root, env, jobs, output, tasks, "online"):
-        say("Online checks failed. Exporting the resolved files and build logs.")
+    build_tools, min_sdk = export_sdk_requirements(task_log)
+    install_sdk_package(
+        installer, [(f"build-tools;{build_tools}", root / "sdk/build-tools" / build_tools / "aidl")],
+        env, output,
+    )
+
+    say("Resolving Gradle, Android SDK and Robolectric dependencies without building...")
+    if resolve_dependencies(root, env, jobs, output, "online", min_sdk):
+        raise ValueError("Dependency resolution failed. See online-resolve.log and online-robolectric.log")
 
     say("Creating portable archives...")
     for name, folder, member, exclusions in archives(root):
@@ -396,6 +549,12 @@ def warm_worker(exchange: Path, workspace: Path, jobs: int) -> None:
                 if line.startswith(("Pkg.Revision=", "Pkg.Desc=", "Pkg.Path=")):
                     report.write(f"{line}\n")
     shutil.copy2(root / "project/gradle/wrapper/gradle-wrapper.properties", output)
+    # Archive before the optional builds so offline verification tests the same
+    # dependency-only export rather than dependencies fetched during a build.
+    if verify:
+        say("Running the optional online build checks...")
+        if run_checks(root, env, jobs, output, tasks, "online"):
+            say("Online checks failed. Retaining the dependency archives and build logs.")
     shutil.rmtree(root)
 
 
@@ -410,8 +569,12 @@ def verify_worker(exchange: Path, workspace: Path, jobs: int) -> int:
     for jar in (root / "robolectric-maven").rglob("*.jar"):
         (root / "robolectric-flat" / jar.name).symlink_to(jar)
     tasks = (output / "tasks.txt").read_text(encoding="utf-8").splitlines()
+    _, min_sdk = export_sdk_requirements(output / "gradle-tasks.log")
+    say("Resolving dependencies from the restored archives in offline mode...")
+    resolve = resolve_dependencies(root, env, jobs, output, "offline", min_sdk)
     say("Running the checks with the restored archives in offline mode...")
-    return run_checks(root, env, jobs, output, tasks, "offline")
+    build = run_checks(root, env, jobs, output, tasks, "offline")
+    return resolve or build
 
 
 def snapshot_sources(project: Path, source: Path) -> None:
@@ -465,7 +628,7 @@ def finalize_output(output: Path, limit: int) -> None:
                 manifest.write(f"{digest(file)}  {file.name}\n")
 
 
-def docker_workers(exchange: Path, jobs: int) -> int:
+def docker_workers(exchange: Path, jobs: int, verify: bool = False) -> int:
     say("Preparing a Linux x86-64 Docker worker...")
     image = subprocess.check_output(
         ["docker", "build", "--platform", "linux/amd64", "--quiet", "-"],
@@ -480,15 +643,18 @@ def docker_workers(exchange: Path, jobs: int) -> int:
         args += ["--user", user, "-v", f"{exchange}:/exchange", *volume_mount]
         worker = [image, "python3", "/exchange/export.py", "--worker"]
         paths = ["/exchange", "/work", str(jobs)]
-        subprocess.run([*args, "--network", "bridge", *worker, "warm", *paths], check=True)
-        return subprocess.run([*args, "--network", "none", *worker, "verify", *paths]).returncode
+        warm_flags = ["--verify"] if verify else []
+        subprocess.run([*args, "--network", "bridge", *worker, "warm", *paths, *warm_flags], check=True)
+        if verify:
+            return subprocess.run([*args, "--network", "none", *worker, "verify", *paths]).returncode
+        return 0
     finally:
         subprocess.run(
             ["docker", "volume", "rm", volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
 
 
-def native_workers(exchange: Path, jobs: int) -> int:
+def native_workers(exchange: Path, jobs: int, verify: bool = False) -> int:
     # Robolectric's native loader opens SDK JARs using the encoded file URL path.
     for candidate in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
         directory = Path(candidate).resolve()
@@ -505,8 +671,11 @@ def native_workers(exchange: Path, jobs: int) -> int:
     with workspace as directory:
         command = [sys.executable, exchange / "export.py", "--worker"]
         paths = [exchange, Path(directory).resolve(), str(jobs)]
-        subprocess.run([*command, "warm", *paths], check=True)
-        return subprocess.run([*command, "verify", *paths]).returncode
+        warm_flags = ["--verify"] if verify else []
+        subprocess.run([*command, "warm", *paths, *warm_flags], check=True)
+        if verify:
+            return subprocess.run([*command, "verify", *paths]).returncode
+        return 0
 
 
 def linux_x64() -> bool:
@@ -557,23 +726,29 @@ def run_export(args: argparse.Namespace) -> int:
             "target=linux/amd64\nscope=all-project-build-dependencies\n"
             "android_cli_metrics=disabled\nandroid_sdk_analytics=opted_out\n"
             "gradle_build_scan=disabled\nkotlin_usage_metrics=disabled\n"
-            f"offline_network_isolated={'no' if args.native else 'yes'}\n",
+            f"verification={'online-and-offline' if args.verify else 'not-requested'}\n"
+            f"offline_network_isolated={('no' if args.native else 'yes') if args.verify else 'not-run'}\n",
             encoding="utf-8",
         )
         worker = exchange / "export.py"
         shutil.copy2(Path(__file__).resolve(), worker)
         if args.native:
-            status = native_workers(exchange, args.jobs)
+            status = native_workers(exchange, args.jobs, args.verify)
         else:
-            status = docker_workers(exchange, args.jobs)
+            status = docker_workers(exchange, args.jobs, args.verify)
         finalize_output(artifacts, args.part_bytes)
 
-        for report in ("online-exit-code.txt", "online-resolve-exit-code.txt"):
+        reports = ["online-resolve-exit-code.txt"]
+        if args.verify:
+            reports.append("online-exit-code.txt")
+        for report in reports:
             status = status or int((artifacts / report).read_text(encoding="utf-8"))
         if status:
-            say("Export created, but build verification failed. Review the online and offline logs.")
-        else:
+            say("Export created, but a requested check failed. Review the export logs.")
+        elif args.verify:
             say("Online and restored offline checks passed. Upload all archive files and SHA256SUMS.")
+        else:
+            say("Dependencies exported without build verification. Upload all archive files and SHA256SUMS.")
         return 1 if status else 0
     finally:
         if artifacts.is_dir() and any(artifacts.iterdir()):
@@ -602,25 +777,30 @@ def main() -> int:
         parser.add_argument("exchange", type=Path)
         parser.add_argument("workspace", type=Path)
         parser.add_argument("jobs", type=positive_int)
+        parser.add_argument("--verify", action="store_true", help="run online builds in the warm phase")
         args = parser.parse_args(sys.argv[2:])
         if not linux_x64():
             raise ValueError("Worker must be Linux x86-64")
         exchange, workspace = args.exchange.resolve(), args.workspace.resolve()
         if args.phase == "verify":
             return verify_worker(exchange, workspace, args.jobs)
-        warm_worker(exchange, workspace, args.jobs)
+        warm_worker(exchange, workspace, args.jobs, args.verify)
         return 0
 
     parser = argparse.ArgumentParser(
         description=(
-            "Export Gradle, Android SDK, JDK and Robolectric dependencies. Warm debug, release, "
-            "instrumentation APK, bundle, unit test and lint tasks, then verify them offline. "
+            "Export Gradle, Android SDK, JDK and Robolectric dependencies without building by default. "
+            "Use --verify to run online and restored offline build, unit test and lint checks. "
             "An Internet connection and a Linux x86-64 Docker worker are required by default."
         ),
     )
     parser.add_argument("--project", type=Path, default=Path.cwd(), help="Middor Git checkout root")
     parser.add_argument("--output", type=Path, help="new directory, defaults to PROJECT/build/middor-deps-export")
     parser.add_argument("--native", action="store_true", help="run directly on Linux x86-64")
+    parser.add_argument(
+        "--verify", action="store_true",
+        help="run full online and restored offline build, formatting, unit test and lint checks",
+    )
     parser.add_argument("--jdk-archive", type=Path, help="reuse a Linux x86-64 JetBrains JDK 21 .tar.gz")
     parser.add_argument("--part-bytes", type=positive_int, default=180_000_000, help="maximum archive part size")
     parser.add_argument("--jobs", type=positive_int, default=2, help="Gradle worker limit")

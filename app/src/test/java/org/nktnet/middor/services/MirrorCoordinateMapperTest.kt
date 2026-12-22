@@ -122,7 +122,7 @@ class MirrorCoordinateMapperTest {
                         if (cropped) 20 else 0, 0, flip, rotate
                     )
                     texture.setTransform(matrix)
-                    for ((x, y) in listOf(80f to 180f, 320f to 620f)) {
+                    for ([x, y] in listOf(80f to 180f, 320f to 620f)) {
                         val displayed = floatArrayOf(x, y)
                         matrix.mapPoints(displayed)
                         assertMaps(displayed[0], displayed[1], x, y)
