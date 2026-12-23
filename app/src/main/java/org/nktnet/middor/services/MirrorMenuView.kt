@@ -61,6 +61,15 @@ internal class MirrorMenuView(
                 row.checkMarkTintList = ColorStateList.valueOf(Color.WHITE)
             }
         }
+        // Match the theme's check mark slot instead of the close icon's intrinsic size.
+        val checkMark = flip.checkMarkDrawable
+        val closeIcon = close.compoundDrawablesRelative[2]
+        if (checkMark != null && closeIcon != null &&
+            checkMark.intrinsicWidth > 0 && checkMark.intrinsicHeight > 0
+        ) {
+            closeIcon.setBounds(0, 0, checkMark.intrinsicWidth, checkMark.intrinsicHeight)
+            close.setCompoundDrawablesRelative(null, null, closeIcon, null)
+        }
 
         val ripple = TypedValue()
         context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
