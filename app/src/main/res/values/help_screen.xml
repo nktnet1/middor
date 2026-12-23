@@ -12,9 +12,9 @@
     <string name="help_start_button_step">4. On the main screen, tap on the &quot;%1$s&quot; button.</string>
     <string name="help_single_app_step">5. Ensure that &quot;Single App&quot; is selected, then tap Start. Avoid the &quot;Entire Screen&quot; option, as this will also capture the overlay.</string>
     <string name="help_select_app_step">6. Select the application you want to mirror. This will launch the application, create the overlay and post a notification.</string>
-    <string name="help_exit_overlay_step">7. To exit, tap on the red Close (×) icon in the
-        configured corner of the overlay (top right by default). Alternatively, you can pull down
-        on your status bar and tap the notification.</string>
+    <string name="help_exit_overlay_step">7. To exit, tap the floating menu icon
+        on the overlay (top right by default) and choose Close mirror. Alternatively, pull down
+        the status bar and tap the notification.</string>
 
     <string name="help_overlay_note">1. In Remapped mode, taps, swipes and multitouch gestures
         follow the image transformation and replay after finger-up. New gestures can interrupt
@@ -22,8 +22,11 @@
         Blocked mode consumes touches on the mirror. Pass-through mode delivers native touches
         at their physical positions to the application beneath the mirror, not the corresponding
         position in the mirrored image. Touch feedback and tap duration apply only in Remapped
-        mode. The close-button corner is adjustable in all modes. Restart the mirror after
-        changing settings.</string>
+        mode. In all touch modes, choose a fixed corner or Draggable for the floating menu.
+        With Draggable selected, drag the icon to move it. Its last dragged position is saved.
+        Tap the icon to flip, rotate, or close the mirror, and tap again to hide the menu.
+        Flip and rotation changes from the menu last only for the current session. Restart
+        the mirror after changing preferences in Settings.</string>
     <string name="help_remove_system_bars">2. Remove System Bars fits the mirror between the
         current system bars. The layout and matching crop follow device rotation while mirroring.</string>
     <string name="help_keep_screen_on">3. Keep screen on prevents automatic screen timeout

@@ -14,21 +14,25 @@ import android.util.Log
 import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowMetrics
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import androidx.core.view.isVisible
 import org.nktnet.middor.R
+import org.nktnet.middor.config.MenuPosition
 import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
 import org.nktnet.middor.utils.MirrorUtils
 
 /** Only the video is transformed. Controls and feedback keep their visible screen positions. */
-@SuppressLint("ViewConstructor") // The services create this view with its close action.
+@SuppressLint("ViewConstructor", "RtlHardcoded") // Service-hosted controls use physical display positions.
 internal class MirrorOverlayView(
     context: Context,
     val touchMode: TouchMode,
@@ -49,47 +53,73 @@ internal class MirrorOverlayView(
     var texture = createPreview()
         private set
     private val removeSystemBars = UserSettings.removeSystemBars.value
-    private val flip = UserSettings.flipHorizontally.value
-    private val rotate = UserSettings.rotate180.value
+    private var flip = UserSettings.flipHorizontally.value
+    private var rotate = UserSettings.rotate180.value
+    private val menuPosition = UserSettings.menuPosition.value
     private var displayLayout: DisplayLayout? = null
     private val windowBounds = Rect()
     private val windowLocation = IntArray(2)
-    var onCloseLayoutChanged: (() -> Unit)? = null
+    var onMenuLayoutChanged: (() -> Unit)? = null
     private val windowLayoutListener = ViewTreeObserver.OnPreDrawListener {
         val ready = fitWindowToDisplay()
-        onCloseLayoutChanged?.invoke()
+        onMenuLayoutChanged?.invoke()
         ready
     }
     private var viewSize = Size(0, 0)
     private var captureSize = Size(0, 0)
     private val feedback = TouchFeedbackView(context)
-    val closeButton = ImageButton(context).apply {
-        contentDescription = context.getString(R.string.mirror_close_description)
+    private var panelBounds: Rect? = null
+    val menuButton: ImageButton = object : ImageButton(context) {
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (handleMenuTouch(event) == MenuTarget.BUTTON) performClick()
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            if (!super.performClick()) playSoundEffect(SoundEffectConstants.CLICK)
+            toggleMenu()
+            return true
+        }
+    }.apply {
+        isClickable = true
+        isFocusable = true
+        contentDescription = context.getString(R.string.mirror_menu_description)
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(MirrorService.CLOSE_BUTTON_COLOUR)
+            setColor(Color.argb(224, 37, 37, 37))
         }
-        setImageResource(R.drawable.close_24px)
+        setImageResource(R.drawable.more_vert_24px)
         setColorFilter(Color.WHITE)
     }
-    // Pass-through uses the same corner layout but hosts the button in its own small window.
-    private val closeAnchor = if (touchMode == TouchMode.PASSTHROUGH) {
+    val menuPanel = MirrorMenuView(context, ::onMenuTouch, ::selectMenuAction)
+    // Pass-through hosts the icon and the expanded menu in their own small windows.
+    private val menuAnchor = if (touchMode == TouchMode.PASSTHROUGH) {
         View(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
     } else {
-        closeButton
+        menuButton
     }
+    private val menuControl = MirrorMenuControl(
+        menuPosition == MenuPosition.DRAGGABLE,
+        ViewConfiguration.get(context).scaledTouchSlop,
+        UserSettings.menuLocation.value
+    ) { UserSettings.setMenuLocation(context, it) }
 
     init {
         setBackgroundColor(Color.BLACK)
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(feedback, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        closeButton.setOnClickListener { closeMirror() }
-        val corner = UserSettings.closeButtonPosition.value.gravity
-        addView(closeAnchor, LayoutParams(120, 120, corner).apply {
-            setMargins(CLOSE_MARGIN, minimumTopMargin, CLOSE_MARGIN, CLOSE_MARGIN)
+        addView(menuAnchor, LayoutParams(MENU_SIZE, MENU_SIZE, menuPosition.gravity).apply {
+            if (!menuControl.draggable) {
+                setMargins(MENU_MARGIN, minimumTopMargin, MENU_MARGIN, MENU_MARGIN)
+            }
         })
+        if (touchMode != TouchMode.PASSTHROUGH) {
+            addView(menuPanel, LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
+        }
         // View-only mode must consume touches instead of sending them to the hidden app.
         if (touchMode == TouchMode.BLOCKED) {
+            // All pointers of a control gesture belong to the child that received DOWN.
+            isMotionEventSplittingEnabled = false
             setOnTouchListener { view, event ->
                 if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
                 true
@@ -98,9 +128,7 @@ internal class MirrorOverlayView(
     }
 
     private val minimumTopMargin: Int
-        get() = if (removeSystemBars) CLOSE_MARGIN else 90
-
-    fun closeMirror() = onClose()
+        get() = if (removeSystemBars) MENU_MARGIN else 90
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -109,6 +137,7 @@ internal class MirrorOverlayView(
     }
 
     override fun onDetachedFromWindow() {
+        resetMenu()
         viewTreeObserver.removeOnPreDrawListener(windowLayoutListener)
         super.onDetachedFromWindow()
     }
@@ -125,11 +154,13 @@ internal class MirrorOverlayView(
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        resetMenu()
         Log.d(TAG, "Overlay configuration orientation=${newConfig.orientation} rotation=${display?.rotation}")
         refreshInsets()
     }
 
     fun setPreviewVisible(windowManager: WindowManager, visible: Boolean) {
+        if (!visible) resetMenu()
         val params = layoutParams as WindowManager.LayoutParams
         val alpha = if (visible) 1f else 0f
         if (params.alpha == alpha) return
@@ -145,12 +176,14 @@ internal class MirrorOverlayView(
     }
 
     fun updateCaptureGeometry(view: Size, capture: Size) {
+        if (view != viewSize || capture != captureSize) resetMenu()
         viewSize = view
         captureSize = capture
         updatePreview()
     }
 
     fun replacePreview() {
+        resetMenu()
         val previous = texture
         texture = createPreview().apply { surfaceTextureListener = previous.surfaceTextureListener }
         viewSize = Size(0, 0)
@@ -196,6 +229,7 @@ internal class MirrorOverlayView(
         if (!displayChanged && windowBounds.left == left && windowBounds.top == top &&
             windowBounds.width() == width && windowBounds.height() == height
         ) return true
+        resetMenu()
         windowBounds.set(left, top, left + width, top + height)
         val padding = MirrorUtils.insetsWithinWindow(layout.bounds, windowBounds, layout.reserved)
         val paddingChanged = paddingLeft != padding.left || paddingTop != padding.top ||
@@ -205,7 +239,7 @@ internal class MirrorOverlayView(
         clipBounds = if (padding == Insets.NONE) null else Rect(
             padding.left, padding.top, width - padding.right, height - padding.bottom
         )
-        positionClose(MirrorUtils.insetsWithinWindow(layout.bounds, windowBounds, layout.safe), padding)
+        positionMenu(layout, padding)
         if (displayChanged) updatePreview() else onPreviewChanged()
         return !paddingChanged
     }
@@ -222,17 +256,136 @@ internal class MirrorOverlayView(
         ), insets.getInsets(WindowInsets.Type.captionBar() or WindowInsets.Type.systemOverlays()))
     }
 
-    private fun positionClose(safe: Insets, padding: Insets) {
-        val params = closeAnchor.layoutParams as LayoutParams
-        val left = CLOSE_MARGIN + (safe.left - padding.left).coerceAtLeast(0)
-        val top = maxOf(minimumTopMargin, CLOSE_MARGIN + safe.top - padding.top)
-        val right = CLOSE_MARGIN + (safe.right - padding.right).coerceAtLeast(0)
-        val bottom = CLOSE_MARGIN + (safe.bottom - padding.bottom).coerceAtLeast(0)
-        if (params.leftMargin != left || params.topMargin != top ||
-            params.rightMargin != right || params.bottomMargin != bottom
-        ) {
-            params.setMargins(left, top, right, bottom)
-            closeAnchor.layoutParams = params
+    private fun positionMenu(layout: DisplayLayout, padding: Insets) {
+        val area = MenuButtonArea.within(
+            windowBounds, layout.bounds, layout.safe, padding,
+            MENU_SIZE, MENU_MARGIN, minimumTopMargin
+        )
+        menuControl.updateArea(area)
+        menuAnchor.visibility = if (area == null) INVISIBLE else VISIBLE
+        if (area == null) return
+        val params = menuAnchor.layoutParams as LayoutParams
+        val oldWidth = params.width
+        val oldHeight = params.height
+        params.width = area.buttonSize
+        params.height = area.buttonSize
+        if (menuControl.draggable) {
+            if (params.width != oldWidth || params.height != oldHeight) {
+                menuAnchor.layoutParams = params
+            }
+            placeDraggableMenu()
+        } else {
+            val left = area.travel.left - padding.left
+            val top = area.travel.top - padding.top
+            val right = width - padding.right - area.travel.right - area.buttonSize
+            val bottom = height - padding.bottom - area.travel.bottom - area.buttonSize
+            if (params.width != oldWidth || params.height != oldHeight ||
+                params.leftMargin != left || params.topMargin != top ||
+                params.rightMargin != right || params.bottomMargin != bottom
+            ) {
+                params.setMargins(left, top, right, bottom)
+                menuAnchor.layoutParams = params
+            }
+        }
+    }
+
+    private fun placeDraggableMenu() {
+        val position = menuControl.area?.position(menuControl.location) ?: return
+        // Translate only the control, not the preview or capture.
+        menuAnchor.translationX = (position.x - paddingLeft).toFloat()
+        menuAnchor.translationY = (position.y - paddingTop).toFloat()
+    }
+
+    private fun handleMenuTouch(event: MotionEvent): MenuTarget? {
+        val previous = menuControl.location
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelMenuTouch()
+        val action = menuControl.onTouch(event, display?.rotation, ::menuTargetAt)
+        val positionChanged = menuControl.location != previous
+        if (positionChanged) placeDraggableMenu()
+        if (menuControl.dragging || positionChanged) dismissMenu()
+        if (positionChanged) onMenuLayoutChanged?.invoke()
+        return action
+    }
+
+    fun onMenuTouch(event: MotionEvent) {
+        when (val action = handleMenuTouch(event)) {
+            MenuTarget.BUTTON -> menuButton.performClick()
+            null -> Unit
+            else -> if (menuPanelReady()) menuPanel.performAction(action)
+        }
+    }
+
+    fun cancelMenuTouch() {
+        val previous = menuControl.location
+        menuControl.cancel()
+        if (menuControl.location != previous) placeDraggableMenu()
+    }
+
+    fun resetMenu() {
+        cancelMenuTouch()
+        dismissMenu()
+    }
+
+    private fun toggleMenu() {
+        cancelMenuTouch()
+        if (panelBounds != null) {
+            dismissMenu()
+            return
+        }
+        if (!controlsVisible() || menuAnchor.isLayoutRequested) return
+        val area = menuControl.area ?: return
+        val anchor = menuButtonScreenBounds() ?: return
+        anchor.offset(-windowBounds.left, -windowBounds.top)
+        if (!area.usable.contains(anchor)) return
+        val bounds = area.panelBounds(
+            anchor, menuPanel.desiredWidth, menuPanel.rowHeight, MirrorMenuView.targets.size
+        )
+        if (bounds.isEmpty) return
+        panelBounds = bounds
+        menuPanel.updateChecks(flip, rotate)
+        if (touchMode != TouchMode.PASSTHROUGH) {
+            menuPanel.layoutParams = LayoutParams(
+                bounds.width(), bounds.height(), Gravity.TOP or Gravity.LEFT
+            ).apply {
+                leftMargin = bounds.left - paddingLeft
+                topMargin = bounds.top - paddingTop
+            }
+        }
+        menuPanel.visibility = VISIBLE
+        menuButton.contentDescription = context.getString(R.string.mirror_menu_hide_description)
+        onMenuLayoutChanged?.invoke()
+    }
+
+    private fun dismissMenu() {
+        if (panelBounds == null) return
+        panelBounds = null
+        menuPanel.visibility = GONE
+        menuButton.contentDescription = context.getString(R.string.mirror_menu_description)
+        onMenuLayoutChanged?.invoke()
+    }
+
+    private fun menuPanelReady(): Boolean {
+        val bounds = panelBounds ?: return false
+        // The intended bounds own input immediately, but do not activate an entry
+        // until the expanded panel has actually been laid out.
+        return menuPanel.isVisible && !menuPanel.isLayoutRequested &&
+            menuPanel.width == bounds.width() && menuPanel.height == bounds.height()
+    }
+
+    private fun selectMenuAction(action: MenuTarget) {
+        if (!controlsVisible() || !menuPanelReady()) return
+        resetMenu()
+        when (action) {
+            MenuTarget.FLIP -> {
+                flip = !flip
+                updatePreview()
+            }
+            MenuTarget.ROTATE -> {
+                rotate = !rotate
+                updatePreview()
+            }
+            MenuTarget.CLOSE -> onClose()
+            MenuTarget.BUTTON -> Unit
         }
     }
 
@@ -246,24 +399,54 @@ internal class MirrorOverlayView(
         onPreviewChanged()
     }
 
-    fun containsClose(rawX: Float, rawY: Float): Boolean {
-        val location = IntArray(2)
-        closeAnchor.getLocationOnScreen(location)
-        return rawX >= location[0] && rawX < location[0] + closeAnchor.width &&
-            rawY >= location[1] && rawY < location[1] + closeAnchor.height
+    // Native controls are reached through Android's window dispatch. Remapped input
+    // checks window visibility upstream. Both share the frame-ready alpha guard.
+    private fun controlsVisible() = isAttachedToWindow && isShown &&
+        (layoutParams as? WindowManager.LayoutParams)?.alpha == 1f
+
+    private fun Rect.containsPoint(x: Float, y: Float) =
+        x >= left && x < right && y >= top && y < bottom
+
+    private fun menuTargetAt(rawX: Float, rawY: Float): MenuTarget? {
+        if (!controlsVisible()) return null
+        val panel = panelBounds
+        if (panel != null && panel.containsPoint(rawX - windowBounds.left, rawY - windowBounds.top)) {
+            val rowHeight = panel.height() / MirrorMenuView.targets.size
+            val index = (rawY - windowBounds.top - panel.top).toInt() / rowHeight
+            return MirrorMenuView.targets[index.coerceIn(0, MirrorMenuView.targets.lastIndex)]
+        }
+        return if (menuButtonScreenBounds()?.containsPoint(rawX, rawY) == true) {
+            MenuTarget.BUTTON
+        } else {
+            null
+        }
     }
 
-    /** The separately touchable button follows the same inset-aware layout as the other modes. */
-    fun closeWindowBounds(): Rect? {
-        val layout = displayLayout ?: return null
-        if (!isAttachedToWindow || closeAnchor.isLayoutRequested ||
-            closeAnchor.width <= 0 || closeAnchor.height <= 0
+    fun containsControl(rawX: Float, rawY: Float) = menuTargetAt(rawX, rawY) != null
+
+    private fun menuButtonScreenBounds(): Rect? {
+        if (!isAttachedToWindow || menuAnchor.visibility != VISIBLE ||
+            menuAnchor.width <= 0 || menuAnchor.height <= 0
         ) return null
         val location = IntArray(2)
-        closeAnchor.getLocationOnScreen(location)
-        val left = location[0] - layout.bounds.left
-        val top = location[1] - layout.bounds.top
-        return Rect(left, top, left + closeAnchor.width, top + closeAnchor.height)
+        menuAnchor.getLocationOnScreen(location)
+        return Rect(location[0], location[1], location[0] + menuAnchor.width, location[1] + menuAnchor.height)
+    }
+
+    /** The separate Pass-through control windows follow the same inset-aware layout. */
+    fun menuButtonWindowBounds(): Rect? {
+        val layout = displayLayout ?: return null
+        if (menuAnchor.isLayoutRequested) return null
+        return menuButtonScreenBounds()?.apply { offset(-layout.bounds.left, -layout.bounds.top) }
+    }
+
+    fun menuPanelWindowBounds(): Rect? {
+        val layout = displayLayout ?: return null
+        return panelBounds?.let {
+            Rect(it).apply {
+                offset(windowBounds.left - layout.bounds.left, windowBounds.top - layout.bounds.top)
+            }
+        }
     }
 
     fun containsInput(rawX: Float, rawY: Float): Boolean {
@@ -288,7 +471,8 @@ internal class MirrorOverlayView(
 
     companion object {
         private const val TAG = "MirrorOverlay"
-        private const val CLOSE_MARGIN = 40
+        private const val MENU_SIZE = 120
+        private const val MENU_MARGIN = 40
 
         fun layoutParams(type: Int) = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,

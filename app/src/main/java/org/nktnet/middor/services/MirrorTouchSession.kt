@@ -61,10 +61,13 @@ internal class MirrorTouchSession(
             physicalTarget = null
             if (!containsInput(event.rawX, event.rawY)) {
                 physicalDown = false
+                recorder.cancel()
                 delegateSafely()
                 return
             }
             physicalTarget = touchTarget()
+        } else if (!physicalDown) {
+            return
         }
         recorder.onTouch(event, physicalTarget?.bounds)
         if (event.actionMasked == MotionEvent.ACTION_UP ||

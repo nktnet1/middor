@@ -31,7 +31,7 @@ class MirrorInputService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val windowManager by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
     private var mirror: MirrorOverlayView? = null
-    private var closeWindow: MirrorCloseWindow? = null
+    private var menuWindows: MirrorMenuWindows? = null
     private var touchController: TouchInteractionController? = null
     private var session: MirrorTouchSession? = null
     private var previousFlags = 0
@@ -164,7 +164,7 @@ class MirrorInputService : AccessibilityService() {
             mirror = overlay
             if (overlay.touchMode == TouchMode.REMAPPED) {
                 lateinit var active: MirrorTouchSession
-                val recorder = MirrorTouchController(overlay, overlay::closeMirror) { active.enqueue(it) }
+                val recorder = MirrorTouchController(overlay) { active.enqueue(it) }
                 active = MirrorTouchSession(
                     recorder,
                     overlay::containsInput,
@@ -175,8 +175,8 @@ class MirrorInputService : AccessibilityService() {
                 )
                 session = active
             } else {
-                closeWindow = MirrorCloseWindow(overlay, windowManager) { error ->
-                    Log.e(TAG, "Unable to position close window", error)
+                menuWindows = MirrorMenuWindows(overlay, windowManager) { error ->
+                    Log.e(TAG, "Unable to position menu windows", error)
                     stopForInputFailure("Unable to show mirror controls")
                 }
             }
@@ -224,9 +224,9 @@ class MirrorInputService : AccessibilityService() {
 
     private fun updatePreviewVisibility(visible: Boolean) {
         try {
-            if (!visible) closeWindow?.setVisible(false)
+            if (!visible) menuWindows?.setVisible(false)
             mirror?.setPreviewVisible(windowManager, visible)
-            if (visible) closeWindow?.setVisible(true)
+            if (visible) menuWindows?.setVisible(true)
         } catch (e: RuntimeException) {
             Log.e(TAG, "Unable to update accessibility overlay", e)
             stopForInputFailure("Unable to show mirror controls")
@@ -253,14 +253,14 @@ class MirrorInputService : AccessibilityService() {
         handler.removeCallbacks(touchActivationTimeout)
         session?.close()
         session = null
-        val control = closeWindow
-        closeWindow = null
+        val control = menuWindows
+        menuWindows = null
         val overlay = mirror
         mirror = null
         try {
             control?.close()
         } catch (e: RuntimeException) {
-            Log.e(TAG, "Unable to remove close window", e)
+            Log.e(TAG, "Unable to remove menu windows", e)
         }
         overlay?.texture?.surfaceTextureListener = null
         try {

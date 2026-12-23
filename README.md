@@ -46,6 +46,16 @@ automatic screen timeout while mirroring in any touch mode.
 It is disabled by default. Stopping the mirror restores normal screen timeout
 behaviour, and you can still lock your device manually.
 
+## Floating menu
+
+Choose a fixed corner or **Draggable** under **Menu position** in Settings.
+Drag the icon to move it in Draggable mode. Its last dragged position is saved.
+Tap the icon to open or hide the menu:
+
+- **Flip Horizontally** and **Rotate 180°**: change the current mirror session
+  without changing saved preferences.
+- **Close mirror**: stop mirroring.
+
 ## Permissions
 
 - <b>SYSTEM_ALERT_WINDOW</b>: to draw the mirror overlay in Blocked mode

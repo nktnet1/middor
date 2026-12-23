@@ -13,7 +13,6 @@ import kotlin.math.abs
 /** Records physical input using the inverse of the image actually displayed under the finger. */
 internal class MirrorTouchController(
     private val overlay: MirrorOverlayView,
-    private val onClose: () -> Unit,
     private val onGesture: (GestureDescription) -> Unit
 ) {
     private data class Stroke(
@@ -31,8 +30,7 @@ internal class MirrorTouchController(
     private var downTime = 0L
     private var downX = 0f
     private var downY = 0f
-    private var closing = false
-    private var closeTap = false
+    private var controlling = false
     private var moved = false
     private var invalid = false
     private var mapper: MirrorCoordinateMapper? = null
@@ -43,26 +41,25 @@ internal class MirrorTouchController(
             downTime = event.eventTime
             downX = event.rawX
             downY = event.rawY
-            closing = overlay.containsClose(downX, downY)
-            closeTap = closing
-            mapper = sourceBounds?.let { MirrorCoordinateMapper(overlay.texture, it) }
-                ?.takeIf { it.containsImage(downX, downY) }
+            controlling = overlay.containsControl(downX, downY)
+            if (!controlling) {
+                mapper = sourceBounds?.let { MirrorCoordinateMapper(overlay.texture, it) }
+                    ?.takeIf { it.containsImage(downX, downY) }
+            }
         }
-        val distance = abs(event.rawX - downX) + abs(event.rawY - downY)
-        if (distance > touchSlop || event.pointerCount > 1) {
-            closeTap = false
-            moved = true
-        }
-        if (closing) {
-            if (event.actionMasked == MotionEvent.ACTION_UP) {
-                val shouldClose = closeTap && overlay.containsClose(event.rawX, event.rawY)
-                reset()
-                if (shouldClose) onClose()
-            } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        if (controlling) {
+            // Ownership is decided at DOWN. Even after cancellation or motion outside
+            // the control, this stream must never add strokes to the mirrored gesture.
+            overlay.onMenuTouch(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) {
                 reset()
             }
             return
         }
+        val distance = abs(event.rawX - downX) + abs(event.rawY - downY)
+        if (distance > touchSlop || event.pointerCount > 1) moved = true
         if (mapper == null) return
         overlay.showTouch(event)
         when (event.actionMasked) {
@@ -151,8 +148,8 @@ internal class MirrorTouchController(
         strokes.clear()
         active.clear()
         mapper = null
-        closing = false
-        closeTap = false
+        controlling = false
+        overlay.cancelMenuTouch()
         moved = false
         invalid = false
         overlay.clearTouch()

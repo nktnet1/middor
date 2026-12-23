@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.Point
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
@@ -14,6 +15,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Size
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -29,6 +31,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.nktnet.middor.config.MenuLocation
+import org.nktnet.middor.config.MenuPosition
 import org.nktnet.middor.config.TouchMode
 import org.nktnet.middor.config.UserSettings
 import org.robolectric.Robolectric
@@ -62,15 +66,21 @@ class MirrorServiceTest {
     private var previousTouchMode = TouchMode.REMAPPED
     private var previousRemoveSystemBars = false
     private var previousKeepScreenOn = false
+    private var previousMenuPosition = MenuPosition.TOP_RIGHT
+    private var previousMenuLocation = MenuLocation.DEFAULT
 
     @Before
     fun setUp() {
         previousTouchMode = UserSettings.touchMode.value
         previousRemoveSystemBars = UserSettings.removeSystemBars.value
         previousKeepScreenOn = UserSettings.keepScreenOn.value
+        previousMenuPosition = UserSettings.menuPosition.value
+        previousMenuLocation = UserSettings.menuLocation.value
         UserSettings.keepScreenOn.value = false
         UserSettings.touchMode.value = TouchMode.BLOCKED
         UserSettings.removeSystemBars.value = false
+        UserSettings.menuPosition.value = MenuPosition.TOP_RIGHT
+        UserSettings.menuLocation.value = MenuLocation.DEFAULT
         ShadowSettings.setCanDrawOverlays(true)
         service = controller.create().get()
         windows = Shadow.extract(service.getSystemService(WindowManager::class.java))
@@ -86,6 +96,8 @@ class MirrorServiceTest {
             UserSettings.touchMode.value = previousTouchMode
             UserSettings.removeSystemBars.value = previousRemoveSystemBars
             UserSettings.keepScreenOn.value = previousKeepScreenOn
+            UserSettings.menuPosition.value = previousMenuPosition
+            UserSettings.menuLocation.value = previousMenuLocation
         }
     }
 
@@ -315,20 +327,212 @@ class MirrorServiceTest {
     }
 
     @Test
-    fun closeButtonStillStopsTheServiceAfterRotation() {
+    fun menuCloseStillStopsTheServiceAfterRotation() {
         val projection = start()
         available(400, 800)
         val window = overlay()
         val button = (0 until window.childCount).map(window::getChildAt)
             .filterIsInstance<ImageButton>().single()
+        // Controls must not act on a preview that has not received a frame.
+        assertTrue(button.performClick())
+        assertNull(window.menuPanelWindowBounds())
         projection.resize(800, 400)
         markFrameReady(available(800, 400))
         assertOutput(projection.displays.single(), 800, 400)
         assertSame(window, overlay())
         assertSame(window, button.parent)
+        assertControlsReady(window)
         assertTrue(button.performClick())
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(View.VISIBLE, window.menuPanel.visibility)
+        layout(window.width, window.height)
+        window.menuPanel.performAction(MenuTarget.CLOSE)
         assertTrue(shadowOf(service).isStoppedBySelf)
         assertTrue(windows.views.isEmpty())
+    }
+
+    @Test
+    fun draggableBlockedButtonConsumesNativeGesturesAndKeepsTheSameCapture() {
+        UserSettings.menuPosition.value = MenuPosition.DRAGGABLE
+        val projection = start()
+        markFrameReady(available(400, 800))
+        val window = overlay()
+        val button = window.menuButton
+        val display = projection.displays.single()
+        val surface = display.surface
+        val preview = window.texture
+        assertFalse(window.isMotionEventSplittingEnabled)
+
+        fun centre(): PointF {
+            val location = IntArray(2)
+            button.getLocationOnScreen(location)
+            return PointF(location[0] + button.width / 2f, location[1] + button.height / 2f)
+        }
+
+        fun edge(right: Boolean, bottom: Boolean): PointF {
+            val location = IntArray(2)
+            window.getLocationOnScreen(location)
+            return PointF(
+                location[0] + if (right) window.width - 4f else 4f,
+                location[1] + if (bottom) window.height - 4f else 4f
+            )
+        }
+
+        fun touch(action: Int, point: PointF, time: Long, second: PointF? = null) {
+            val event = if (second == null) {
+                MotionEvent.obtain(0, time, action, point.x, point.y, 0)
+            } else {
+                val properties = Array(2) { index ->
+                    MotionEvent.PointerProperties().apply {
+                        id = index
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    }
+                }
+                val coords = arrayOf(point, second).map { p ->
+                    MotionEvent.PointerCoords().apply {
+                        x = p.x
+                        y = p.y
+                        pressure = 1f
+                        size = 1f
+                    }
+                }.toTypedArray()
+                MotionEvent.obtain(0, time, action, 2, properties, coords, 0, 0,
+                    1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            }
+            val origin = IntArray(2)
+            window.getLocationOnScreen(origin)
+            event.offsetLocation(-origin[0].toFloat(), -origin[1].toFloat())
+            try {
+                assertTrue(window.dispatchTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+        }
+
+        assertControlsReady(window)
+        val initial = centre()
+        val bottomLeft = edge(right = false, bottom = true)
+        touch(MotionEvent.ACTION_DOWN, initial, 0)
+        touch(MotionEvent.ACTION_MOVE, bottomLeft, 20)
+        assertEquals(MenuLocation.DEFAULT, UserSettings.menuLocation.value)
+        assertFalse(window.containsControl(initial.x, initial.y))
+        touch(MotionEvent.ACTION_UP, bottomLeft, 50)
+        val saved = MenuLocation(0f, 1f)
+        assertEquals(saved, UserSettings.menuLocation.value)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertSame(preview, window.texture)
+        assertSame(surface, display.surface)
+        assertEquals(1, projection.displays.size)
+
+        val settled = centre()
+        val topRight = edge(right = true, bottom = false)
+        touch(MotionEvent.ACTION_DOWN, settled, 0)
+        touch(MotionEvent.ACTION_MOVE, topRight, 20)
+        touch(
+            MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            topRight, 30, bottomLeft
+        )
+        assertEquals(settled, centre())
+        touch(
+            MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            topRight, 40, bottomLeft
+        )
+        touch(MotionEvent.ACTION_UP, settled, 50)
+        assertEquals(saved, UserSettings.menuLocation.value)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+
+        touch(MotionEvent.ACTION_DOWN, settled, 0)
+        touch(MotionEvent.ACTION_MOVE, topRight, 20)
+        projection.resize(800, 400)
+        markFrameReady(available(800, 400))
+        assertEquals(saved, UserSettings.menuLocation.value)
+        assertSame(window, overlay())
+        assertSame(button, window.menuButton)
+        assertSame(display, projection.displays.single())
+        assertEquals(1, manager.projections.size)
+        val restored = centre()
+        assertTrue(window.containsControl(restored.x, restored.y))
+        touch(MotionEvent.ACTION_UP, restored, 50)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        touch(MotionEvent.ACTION_DOWN, restored, 0)
+        touch(MotionEvent.ACTION_UP, restored, 50)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        layout(window.width, window.height)
+        val bounds = checkNotNull(window.menuPanelWindowBounds())
+        val closeRow = PointF(bounds.exactCenterX(), bounds.bottom - bounds.height() / 6f)
+        // Native row gestures are consumed by the same controller as the icon.
+        touch(MotionEvent.ACTION_DOWN, closeRow, 0)
+        touch(MotionEvent.ACTION_MOVE, restored, 20)
+        touch(MotionEvent.ACTION_UP, closeRow, 50)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        touch(MotionEvent.ACTION_DOWN, closeRow, 0)
+        touch(MotionEvent.ACTION_UP, closeRow, 50)
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertTrue(windows.views.isEmpty())
+        assertEquals(1, projection.stopCount)
+    }
+
+    @Test
+    fun blockedMenuUsesLiveTransformsWithoutSavingOrRecreatingCapture() {
+        val savedFlip = UserSettings.flipHorizontally.value
+        val savedRotate = UserSettings.rotate180.value
+        UserSettings.flipHorizontally.value = true
+        UserSettings.rotate180.value = false
+        try {
+            val projection = start()
+            markFrameReady(available(400, 800))
+            val window = overlay()
+            val preview = window.texture
+            val display = projection.displays.single()
+            val surface = display.surface
+            fun assertTransform(expectedX: Float, expectedY: Float) {
+                val point = floatArrayOf(80f, 180f)
+                preview.getTransform(Matrix()).mapPoints(point)
+                assertEquals(expectedX, point[0], 0.01f)
+                assertEquals(expectedY, point[1], 0.01f)
+            }
+            assertTransform(320f, 180f)
+            assertControlsReady(window)
+            assertTrue(window.menuButton.performClick())
+            layout(window.width, window.height)
+            window.menuPanel.performAction(MenuTarget.FLIP)
+            assertTransform(80f, 180f)
+            assertTrue(window.menuButton.performClick())
+            layout(window.width, window.height)
+            window.menuPanel.performAction(MenuTarget.ROTATE)
+            assertTransform(320f, 620f)
+            assertSame(preview, window.texture)
+            assertSame(surface, display.surface)
+            assertEquals(1, projection.displays.size)
+            assertTrue(UserSettings.flipHorizontally.value)
+            assertFalse(UserSettings.rotate180.value)
+            assertFalse(shadowOf(service).isStoppedBySelf)
+
+            // Session-local transformations survive replacement of the video surface.
+            projection.resize(800, 400)
+            markFrameReady(available(800, 400))
+            val point = floatArrayOf(80f, 180f)
+            window.texture.getTransform(Matrix()).mapPoints(point)
+            assertEquals(720f, point[0], 0.01f)
+            assertEquals(220f, point[1], 0.01f)
+            assertSame(display, projection.displays.single())
+            assertEquals(1, manager.projections.size)
+            assertTrue(window.menuButton.performClick())
+            projection.notifyStop()
+            idle()
+            assertTrue(windows.views.isEmpty())
+        } finally {
+            UserSettings.flipHorizontally.value = savedFlip
+            UserSettings.rotate180.value = savedRotate
+        }
+    }
+
+    private fun assertControlsReady(window: MirrorOverlayView) {
+        val params = window.layoutParams as WindowManager.LayoutParams
+        val state = "shown=${window.isShown}, attached=${window.isAttachedToWindow}, " +
+            "visibility=${window.windowVisibility}, alpha=${params.alpha}, " +
+            "button=${window.menuButton.width}x${window.menuButton.height}"
+        assertTrue(state, window.isShown && window.isAttachedToWindow && params.alpha == 1f)
     }
 
     private fun assertKeepsScreenOn(expected: Boolean) {
