@@ -17,6 +17,7 @@ import android.view.MotionEvent
 internal class MirrorTouchSession(
     private val recorder: MirrorTouchController,
     private val containsInput: (Float, Float) -> Boolean,
+    private val dismissMenuOutside: (Float, Float) -> Unit,
     private val touchTarget: () -> Target?,
     private val delegate: () -> Unit,
     private val inject: (GestureDescription, GestureResultCallback) -> Boolean,
@@ -54,6 +55,7 @@ internal class MirrorTouchSession(
             return
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            dismissMenuOutside(event.rawX, event.rawY)
             // Android cancels injected input when a physical gesture starts. Never retry it:
             // part of it may already have reached the app. This new gesture is still intercepted.
             current = null
@@ -61,10 +63,13 @@ internal class MirrorTouchSession(
             physicalTarget = null
             if (!containsInput(event.rawX, event.rawY)) {
                 physicalDown = false
+                recorder.cancel()
                 delegateSafely()
                 return
             }
             physicalTarget = touchTarget()
+        } else if (!physicalDown) {
+            return
         }
         recorder.onTouch(event, physicalTarget?.bounds)
         if (event.actionMasked == MotionEvent.ACTION_UP ||

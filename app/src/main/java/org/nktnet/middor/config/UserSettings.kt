@@ -8,10 +8,12 @@ import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -54,7 +56,10 @@ object UserSettings {
         val REMOVE_SYSTEM_BARS_KEY = booleanPreferencesKey("user_settings.remove_system_bars")
         val START_DELAY_SECONDS_KEY = intPreferencesKey("user_settings.start_delay_seconds")
         val TOUCH_FEEDBACK_KEY = booleanPreferencesKey("user_settings.touch_feedback")
-        val CLOSE_BUTTON_POSITION_KEY = stringPreferencesKey("user_settings.close_button_position")
+        // Retain the old close-button preference keys for existing installations.
+        val MENU_POSITION_KEY = stringPreferencesKey("user_settings.close_button_position")
+        val MENU_X_KEY = floatPreferencesKey("user_settings.close_button_x")
+        val MENU_Y_KEY = floatPreferencesKey("user_settings.close_button_y")
         val TAP_DURATION_KEY = intPreferencesKey("user_settings.tap_duration")
     }
 
@@ -68,7 +73,7 @@ object UserSettings {
         const val START_DELAY_SECONDS = 0
         val TOUCH_MODE = TouchMode.REMAPPED
         const val TOUCH_FEEDBACK = false
-        val CLOSE_BUTTON_POSITION = CloseButtonPosition.TOP_RIGHT
+        val MENU_POSITION = MenuPosition.DRAGGABLE
         const val TAP_DURATION = 40
     }
 
@@ -81,8 +86,10 @@ object UserSettings {
     val startDelaySeconds: MutableState<Int> = mutableIntStateOf(Defaults.START_DELAY_SECONDS)
     val touchMode: MutableState<TouchMode> = mutableStateOf(Defaults.TOUCH_MODE)
     val touchFeedback: MutableState<Boolean> = mutableStateOf(Defaults.TOUCH_FEEDBACK)
-    val closeButtonPosition: MutableState<CloseButtonPosition> =
-        mutableStateOf(Defaults.CLOSE_BUTTON_POSITION)
+    val menuPosition: MutableState<MenuPosition> =
+        mutableStateOf(Defaults.MENU_POSITION)
+    internal val menuLocation: MutableState<MenuLocation> =
+        mutableStateOf(MenuLocation.DEFAULT)
     val tapDuration: MutableState<Int> = mutableIntStateOf(Defaults.TAP_DURATION)
 
     fun setTheme(context: Context, theme: ThemeOption) {
@@ -144,11 +151,23 @@ object UserSettings {
     fun setTouchFeedback(context: Context, value: Boolean) =
         setPreference(context, Keys.TOUCH_FEEDBACK_KEY, touchFeedback, value)
 
-    fun setCloseButtonPosition(context: Context, value: CloseButtonPosition) {
-        closeButtonPosition.value = value
+    fun setMenuPosition(context: Context, value: MenuPosition) {
+        menuPosition.value = value
         CoroutineScope(Dispatchers.IO).launch {
             context.dataStore.edit { prefs ->
-                prefs[Keys.CLOSE_BUTTON_POSITION_KEY] = value.name
+                prefs[Keys.MENU_POSITION_KEY] = value.name
+            }
+        }
+    }
+
+    internal fun setMenuLocation(context: Context, value: MenuLocation) {
+        val location = value.clamped()
+        menuLocation.value = location
+        // Submit the two coordinates together and in the order that drags finish.
+        CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
+            context.dataStore.edit { prefs ->
+                prefs[Keys.MENU_X_KEY] = location.x
+                prefs[Keys.MENU_Y_KEY] = location.y
             }
         }
     }
@@ -166,7 +185,8 @@ object UserSettings {
         setStartDelay(context, Defaults.START_DELAY_SECONDS)
         setTouchMode(context, Defaults.TOUCH_MODE)
         setTouchFeedback(context, Defaults.TOUCH_FEEDBACK)
-        setCloseButtonPosition(context, Defaults.CLOSE_BUTTON_POSITION)
+        setMenuPosition(context, Defaults.MENU_POSITION)
+        setMenuLocation(context, MenuLocation.DEFAULT)
         setTapDuration(context, Defaults.TAP_DURATION)
     }
 
@@ -189,9 +209,13 @@ object UserSettings {
                     it.name == prefs[TOUCH_MODE_KEY]
                 } ?: Defaults.TOUCH_MODE
                 touchFeedback.value = prefs[Keys.TOUCH_FEEDBACK_KEY] ?: Defaults.TOUCH_FEEDBACK
-                closeButtonPosition.value = CloseButtonPosition.entries.find {
-                    it.name == prefs[Keys.CLOSE_BUTTON_POSITION_KEY]
-                } ?: Defaults.CLOSE_BUTTON_POSITION
+                menuPosition.value = MenuPosition.entries.find {
+                    it.name == prefs[Keys.MENU_POSITION_KEY]
+                } ?: Defaults.MENU_POSITION
+                menuLocation.value = MenuLocation(
+                    prefs[Keys.MENU_X_KEY] ?: MenuLocation.DEFAULT.x,
+                    prefs[Keys.MENU_Y_KEY] ?: MenuLocation.DEFAULT.y
+                ).clamped()
                 tapDuration.value = (prefs[Keys.TAP_DURATION_KEY] ?: Defaults.TAP_DURATION)
                     .coerceIn(16, 200)
             }

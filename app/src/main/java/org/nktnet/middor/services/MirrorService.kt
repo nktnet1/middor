@@ -9,7 +9,6 @@ import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
-import androidx.core.graphics.toColorInt
 import org.nktnet.middor.R
 import org.nktnet.middor.config.UserSettings
 import org.nktnet.middor.managers.CustomNotificationManager
@@ -26,7 +25,6 @@ class MirrorService : Service() {
 
     companion object {
         private const val TAG = "MirrorService"
-        val CLOSE_BUTTON_COLOUR = "#80FF0000".toColorInt()
         const val ACTION_STOP_SERVICE = "org.nktnet.middor.action.STOP_SERVICE"
         const val ACTION_START_OVERLAY = "org.nktnet.middor.action.START_OVERLAY"
         const val VIRTUAL_DISPLAY_NAME = "mirror"

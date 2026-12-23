@@ -18,11 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import org.nktnet.middor.R
-import org.nktnet.middor.config.CloseButtonPosition
+import org.nktnet.middor.config.MenuPosition
 import org.nktnet.middor.config.UserSettings
 
 @Composable
-fun CloseButtonPositionSetting() {
+fun MenuPositionSetting() {
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
     Row(
@@ -31,20 +31,20 @@ fun CloseButtonPositionSetting() {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         SettingLabel(
-            stringResource(R.string.settings_close_position_label),
+            stringResource(R.string.settings_menu_position_label),
             modifier = Modifier.weight(1f),
-            info = stringResource(R.string.settings_close_position_info)
+            info = stringResource(R.string.settings_menu_position_info)
         )
         Box {
             TextButton(onClick = { expanded = true }) {
-                Text(stringResource(UserSettings.closeButtonPosition.value.labelResId))
+                Text(stringResource(UserSettings.menuPosition.value.labelResId))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                CloseButtonPosition.entries.forEach { position ->
+                MenuPosition.entries.forEach { position ->
                     DropdownMenuItem(
                         text = { Text(stringResource(position.labelResId)) },
                         onClick = {
-                            UserSettings.setCloseButtonPosition(context, position)
+                            UserSettings.setMenuPosition(context, position)
                             expanded = false
                         }
                     )

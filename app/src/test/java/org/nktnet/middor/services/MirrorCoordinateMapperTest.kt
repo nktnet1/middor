@@ -133,6 +133,24 @@ class MirrorCoordinateMapperTest {
     }
 
     @Test
+    fun changingTransformInvalidatesThePreviewWithoutANewCaptureFrame() {
+        val size = Size(400, 800)
+        MirrorUtils.updatePreview(texture, size, size, Insets.NONE, flip = false, rotate = false)
+        val view = shadowOf(texture)
+        for ([flip, rotate] in listOf(true to false, true to true, false to true, false to false)) {
+            // Keep the viewport and captured content unchanged. Applying a different matrix
+            // must invalidate the TextureView itself, not just its parent.
+            view.clearWasInvalidated()
+            MirrorUtils.updatePreview(texture, size, size, Insets.NONE, flip, rotate)
+            assertTrue("Preview was not invalidated for flip=$flip rotate=$rotate", view.wasInvalidated())
+            val point = floatArrayOf(80f, 180f)
+            texture.getTransform(Matrix()).mapPoints(point)
+            assertEquals(if (flip xor rotate) 320f else 80f, point[0], 0.01f)
+            assertEquals(if (rotate) 620f else 180f, point[1], 0.01f)
+        }
+    }
+
+    @Test
     fun croppedLandscapeImageInvertsFlipAndClampsToItsVisibleBounds() {
         MirrorUtils.updatePreview(
             texture, Size(400, 800), Size(800, 400), Insets.of(0, 40, 0, 40),

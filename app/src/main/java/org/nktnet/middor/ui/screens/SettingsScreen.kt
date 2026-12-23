@@ -57,8 +57,8 @@ import org.nktnet.middor.managers.ToastManager
 import org.nktnet.middor.services.MirrorInputService
 import org.nktnet.middor.ui.ThemeDropdownIcon
 import org.nktnet.middor.ui.components.settings.BooleanSetting
-import org.nktnet.middor.ui.components.settings.CloseButtonPositionSetting
 import org.nktnet.middor.ui.components.settings.IntSetting
+import org.nktnet.middor.ui.components.settings.MenuPositionSetting
 import org.nktnet.middor.ui.components.settings.PermissionSetting
 import org.nktnet.middor.ui.components.settings.ResetPreferencesDialog
 import org.nktnet.middor.ui.components.settings.SettingLabel
@@ -338,7 +338,7 @@ fun SettingsScreen(navController: NavController) {
                 enabled = remapped,
                 onValueChange = { UserSettings.setTapDuration(context, it) }
             )
-            CloseButtonPositionSetting()
+            MenuPositionSetting()
             BooleanSetting(
                 stringResource(R.string.settings_remove_system_bars),
                 UserSettings.removeSystemBars.value,
