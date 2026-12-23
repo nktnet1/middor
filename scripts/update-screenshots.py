@@ -565,7 +565,7 @@ def automatic_capture(device, screenshots):
 def guided_capture(device, screenshots):
     device.launch("-n", MAIN_ACTIVITY)
     steps = (
-        (LANDING, "Prepare the device as described in scripts/README.md and return to the landing screen."),
+        (LANDING, "Open Clock's Stopwatch tab, enable horizontal flip and grant Middor's required permissions, then return to the landing screen."),
         (CONSENT, "Tap Start Mirror Display Overlay and select single-app sharing. Leave the consent dialog open."),
         (PICKER, "Continue to Android's app picker. Keep Clock visible without selecting it yet."),
         (MIRROR, "Choose Clock on its Stopwatch screen. Wait for the flipped image and Middor menu icon."),
@@ -585,7 +585,12 @@ def guided_capture(device, screenshots):
 
 def main():
     parser = argparse.ArgumentParser(
-        description=__doc__, epilog="Use a dedicated test device. See scripts/README.md for setup."
+        description=__doc__,
+        epilog=(
+            "Use an unlocked, English, portrait Android 14 QPR2 or newer test device with one Clock app installed. "
+            "Grant Middor's overlay permission on physical phones. After an interrupted capture, "
+            "use --restore-only before opening Middor again."
+        ),
     )
     parser.add_argument(
         "-s", "--serial", help="ADB device serial (defaults to ANDROID_SERIAL or the only attached device)"
