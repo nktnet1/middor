@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -31,10 +32,32 @@ SETTINGS = "005.settings-screen.png"
 HELP = "006.help-screen.png"
 SCREENSHOTS = (LANDING, CONSENT, PICKER, MIRROR, SETTINGS, HELP)
 START_BUTTON = "Start Mirror Display Overlay"
-TOUCH_MODES = ("Remapped", "Blocked", "Pass-through")
-BLOCKED_MODE = "Blocked"
 OVERLAY_OP = "SYSTEM_ALERT_WINDOW"
 APP_OP_MODES = {"allow", "ignore", "deny", "default", "foreground"}
+PREFERENCES_DIR = "files/datastore"
+PREFERENCES_FILE = f"{PREFERENCES_DIR}/user_settings.preferences_pb"
+BACKUP_DIR = f"{PREFERENCES_DIR}/.middor-screenshot-backup"
+BACKUP_FILE = f"{BACKUP_DIR}/original.preferences_pb"
+BACKUP_ABSENT = f"{BACKUP_DIR}/original-absent"
+BACKUP_APP_OP = f"{BACKUP_DIR}/overlay-mode"
+PROFILE_TEMP = f"{BACKUP_DIR}/profile.tmp"
+APP_OP_TEMP = f"{BACKUP_DIR}/overlay-mode.tmp"
+# Matches the keys and types in UserSettings. Use one capture profile for every image.
+CAPTURE_PREFERENCES = {
+    "user_settings.theme_option": "DARK",
+    "user_settings.start_on_launch": False,
+    "user_settings.keep_screen_on": False,
+    "user_settings.flip_horizontally": True,
+    "user_settings.upside_down": False,
+    "user_settings.remove_system_bars": False,
+    "user_settings.start_delay_seconds": 0,
+    "user_settings.touch_mode": "BLOCKED",
+    "user_settings.touch_feedback": False,
+    "user_settings.close_button_position": "DRAGGABLE",
+    "user_settings.close_button_x": 1.0,
+    "user_settings.close_button_y": 0.0,
+    "user_settings.tap_duration": 40,
+}
 # SystemUI changed its English sharing labels across Android versions.
 SINGLE_APP = ("A single app", "Share one app")
 ENTIRE_SCREEN = ("Entire screen", "Share entire screen")
@@ -60,9 +83,10 @@ def adb_path():
     raise CaptureError("ADB not found. Install Android SDK Platform-Tools or add adb to PATH.")
 
 
-def run_adb(executable, *args, timeout=30):
+def run_adb(executable, *args, timeout=30, input_data=None):
+    options = {} if input_data is None else {"input": input_data}
     result = subprocess.run(
-        [executable, *args], capture_output=True, timeout=timeout, check=False
+        [executable, *args], capture_output=True, timeout=timeout, check=False, **options
     )
     if result.returncode:
         details = (result.stderr or result.stdout).decode(errors="replace").strip()
@@ -91,13 +115,24 @@ class Device:
     def __init__(self, executable, serial):
         self.executable = executable
         self.serial = serial
+        self.user_id = None
         self.ui_path = f"/data/local/tmp/middor-screenshots-{os.getpid()}.xml"
 
-    def run(self, *args, timeout=30):
-        return run_adb(self.executable, "-s", self.serial, *args, timeout=timeout)
+    def run(self, *args, timeout=30, input_data=None):
+        return run_adb(self.executable, "-s", self.serial, *args, timeout=timeout, input_data=input_data)
 
     def shell(self, *args):
         return self.run("shell", *args).decode(errors="replace").strip()
+
+    def run_as(self, *args, input_data=None):
+        if self.user_id is None:
+            user_id = self.shell("am", "get-current-user")
+            if not user_id.isdigit():
+                raise CaptureError("Could not identify the current Android user.")
+            self.user_id = user_id
+        # Quote for Android's remote shell, not the host shell. Disable the PTY for binary data.
+        command = shlex.join(("run-as", PACKAGE, "--user", self.user_id, *args))
+        return self.run("shell", "-T", "-e", "none", command, input_data=input_data)
 
     def launch(self, *args):
         output = self.shell("am", "start", "-W", *args)
@@ -105,7 +140,7 @@ class Device:
             raise CaptureError(f"Could not launch activity: {output}")
 
     def stop_middor(self):
-        self.shell("am", "force-stop", PACKAGE)
+        self.shell("am", "force-stop", "--user", "current", PACKAGE)
 
     def is_emulator(self):
         return self.serial.startswith("emulator-") or any(
@@ -177,60 +212,58 @@ def click(device, package, *labels):
     device.tap(find_node(tree, package, *labels))
 
 
-def require_switch(tree, label, checked):
-    row = find_node(tree, PACKAGE, label)
-    if row is not None:
-        _, top, right, bottom = bounds(row)
-        y = (top + bottom) // 2
-        for node in tree.iter("node"):
-            area = bounds(node)
-            if (
-                node.get("package") == PACKAGE
-                and node.get("class") == "android.widget.Switch"
-                and area
-                and area[0] >= right
-                and area[1] <= y < area[3]
-            ):
-                if node.get("checked") == str(checked).lower():
-                    return
-                break
-    state = "on" if checked else "off"
-    raise CaptureError(
-        f"Set {label} {state} in Middor Settings before capturing, or use --guided."
+def protobuf_varint(value):
+    if value < 0:
+        raise ValueError("The capture profile only uses nonnegative integers.")
+    data = bytearray()
+    while value >= 128:
+        data.append((value & 127) | 128)
+        value >>= 7
+    data.append(value)
+    return bytes(data)
+
+
+def protobuf_bytes(field, value):
+    return protobuf_varint((field << 3) | 2) + protobuf_varint(len(value)) + value
+
+
+def encode_preferences(preferences):
+    """Encode AndroidX DataStore's PreferenceMap without a host protobuf dependency."""
+    # PreferenceMap.preferences is map<string, Value> at field 1.
+    # Value's oneof tags are boolean=1, float=2, integer=3 and string=5.
+    entries = []
+    for key, value in preferences.items():
+        if isinstance(value, bool):
+            encoded = b"\x08" + protobuf_varint(int(value))
+        elif isinstance(value, float):
+            encoded = b"\x15" + struct.pack("<f", value)
+        elif isinstance(value, int):
+            encoded = b"\x18" + protobuf_varint(value)
+        elif isinstance(value, str):
+            encoded = protobuf_bytes(5, value.encode())
+        else:
+            raise TypeError(f"Unsupported capture preference type: {type(value).__name__}")
+        entry = protobuf_bytes(1, key.encode()) + protobuf_bytes(2, encoded)
+        entries.append(protobuf_bytes(1, entry))
+    return b"".join(entries)
+
+
+def private_exists(device, path):
+    # Keep an inaccessible app directory distinct from a missing file.
+    result = device.run_as(
+        "sh", "-c", f"if [ -e {shlex.quote(path)} ]; then printf yes; else printf no; fi"
     )
+    if result not in (b"yes", b"no"):
+        raise CaptureError(f"Could not check Middor's private path {path}.")
+    return result == b"yes"
 
 
-def visible_touch_modes(tree):
-    return [mode for mode in TOUCH_MODES if find_node(tree, PACKAGE, mode) is not None]
-
-
-def selected_touch_mode(tree):
-    modes = visible_touch_modes(tree)
-    # A dropdown contains several mode labels. Only use the value on the Settings row.
-    if find_node(tree, PACKAGE, "Touch mode") is not None and len(modes) == 1:
-        return modes[0]
-    return None
-
-
-def wait_for_touch_mode(device, expected=None):
-    options = (expected,) if expected is not None else TOUCH_MODES
-    return wait_for_ui(
-        device, PACKAGE, *options, predicate=lambda tree: selected_touch_mode(tree) in options
-    )
-
-
-def select_touch_mode(device, settings, target):
-    current = selected_touch_mode(settings)
-    if current is None:
-        raise CaptureError("Could not read the selected Middor touch mode. Try --guided.")
-    if current == target:
-        return
-    device.tap(find_node(settings, PACKAGE, current))
-    menu = wait_for_ui(
-        device, PACKAGE, target, predicate=lambda tree: len(visible_touch_modes(tree)) > 1
-    )
-    device.tap(find_node(menu, PACKAGE, target))
-    wait_for_touch_mode(device, target)
+def write_private_file(device, temporary, destination, data):
+    device.run_as("sh", "-c", f"cat > {shlex.quote(temporary)}", input_data=data)
+    # Read back the raw bytes before making the new file visible to DataStore.
+    if device.run_as("cat", temporary) != data:
+        raise CaptureError(f"Could not verify the temporary file {temporary}.")
+    device.run_as("mv", "-f", temporary, destination)
 
 
 def parse_overlay_appop(output):
@@ -266,27 +299,54 @@ def set_overlay_appop(device, mode):
     return package_mode, uid_mode
 
 
-def restore_touch_mode(device, original):
-    device.launch("-n", MAIN_ACTIVITY)
-    wait_for_ui(device, PACKAGE, START_BUTTON)
-    click(device, PACKAGE, "Settings")
-    settings = wait_for_touch_mode(device)
-    # UserSettings loads asynchronously after a cold start. Re-read before treating its
-    # initial default value as the persisted mode.
-    time.sleep(0.5)
-    settings = wait_for_touch_mode(device)
-    select_touch_mode(device, settings, original)
-    # Changing the preference is asynchronous. Let the settings screen settle before the app is stopped.
-    device.back()
-    wait_for_ui(device, PACKAGE, START_BUTTON)
+def restore_capture_setup(device):
+    """Restore the on-device backup, even after the host script has exited."""
+    if not private_exists(device, BACKUP_DIR):
+        return False
+    # DataStore must not have a running writer when the original file is restored.
+    device.stop_middor()
+    errors = []
+
+    def attempt(description, restore):
+        try:
+            restore()
+        except (CaptureError, OSError, subprocess.SubprocessError) as error:
+            errors.append(f"{description}: {error}")
+
+    def restore_preferences():
+        existed = private_exists(device, BACKUP_FILE)
+        absent = private_exists(device, BACKUP_ABSENT)
+        if existed and absent:
+            raise CaptureError("The original preferences backup is ambiguous.")
+        if existed:
+            device.run_as("mv", "-f", BACKUP_FILE, PREFERENCES_FILE)
+        elif absent:
+            device.run_as("rm", "-f", PREFERENCES_FILE)
+            device.run_as("rm", "-f", BACKUP_ABSENT)
+        # No marker means backup creation failed before changing the original, or it was restored.
+
+    def restore_permission():
+        if private_exists(device, BACKUP_APP_OP):
+            mode = device.run_as("cat", BACKUP_APP_OP).decode(errors="replace")
+            if mode not in APP_OP_MODES:
+                raise CaptureError("The saved overlay permission mode is invalid.")
+            set_overlay_appop(device, mode)
+            device.run_as("rm", "-f", BACKUP_APP_OP)
+
+    attempt("restore original preferences", restore_preferences)
+    attempt("restore overlay permission", restore_permission)
+    if errors:
+        raise CaptureError("Could not restore capture device settings. " + ". ".join(errors))
+
+    device.run_as("rm", "-f", PROFILE_TEMP, APP_OP_TEMP)
+    device.run_as("rmdir", BACKUP_DIR)
+    print("Restored the original Middor preferences and overlay permission", flush=True)
+    return True
 
 
 @contextmanager
-def blocked_capture_setup(device, settings):
-    """Temporarily prepare only the permissions and mode needed by the live mirror."""
-    original_mode = selected_touch_mode(settings)
-    if original_mode is None:
-        raise CaptureError("Could not read the selected Middor touch mode. Try --guided.")
+def capture_setup(device):
+    """Install a known screenshot profile while keeping the original preferences on the device."""
     original_op, uid_mode = overlay_appop(device)
     if uid_mode not in (None, "default", "allow"):
         raise CaptureError("Middor has a UID-level overlay restriction. Grant Overlay or use --guided.")
@@ -297,59 +357,45 @@ def blocked_capture_setup(device, settings):
             "Automatic temporary permission grants are limited to emulators."
         )
 
-    restore_op = False
-    restore_mode = False
+    # Reserve a backup directory before moving any user data. Never overwrite another capture's backup.
+    device.run_as("mkdir", "-p", PREFERENCES_DIR)
+    if private_exists(device, BACKUP_DIR):
+        raise CaptureError(
+            "An unfinished Middor screenshot backup exists. Use --restore-only when no capture is running."
+        )
+    device.run_as("mkdir", BACKUP_DIR)
     capture_failed = False
     try:
+        device.stop_middor()
+        if private_exists(device, PREFERENCES_FILE):
+            # An atomic move preserves the original file, including unknown and legacy preferences.
+            device.run_as("mv", PREFERENCES_FILE, BACKUP_FILE)
+        else:
+            device.run_as("touch", BACKUP_ABSENT)
+        print("Preparing Middor's temporary screenshot preferences", flush=True)
+        write_private_file(device, PROFILE_TEMP, PREFERENCES_FILE, encode_preferences(CAPTURE_PREFERENCES))
         if needs_overlay:
-            restore_op = True
+            # Persist the previous mode before granting permission, so a disconnected device is recoverable.
+            write_private_file(device, APP_OP_TEMP, BACKUP_APP_OP, original_op.encode())
             print("Temporarily granting Middor the overlay permission", flush=True)
             _, new_uid_mode = set_overlay_appop(device, "allow")
             if new_uid_mode not in (None, "default", "allow"):
                 raise CaptureError("A UID-level restriction still prevents the overlay.")
-            settings = wait_for_touch_mode(device, original_mode)
-        if original_mode != BLOCKED_MODE:
-            restore_mode = True
-            print(f"Temporarily switching touch mode from {original_mode} to Blocked", flush=True)
-            select_touch_mode(device, settings, BLOCKED_MODE)
         yield
     except BaseException:
         capture_failed = True
         raise
     finally:
-        if restore_mode or restore_op:
-            errors = []
-
-            def attempt(description, restore):
-                try:
-                    restore()
-                except (CaptureError, OSError, subprocess.SubprocessError) as error:
-                    errors.append(f"{description}: {error}")
-
-            try:
-                # Release the live overlay before restoring the mode or revoking its permission.
-                attempt("stop mirror", device.stop_middor)
-                if restore_mode:
-                    attempt(
-                        f"restore {original_mode} touch mode",
-                        lambda: restore_touch_mode(device, original_mode),
-                    )
-            finally:
-                if restore_op:
-                    attempt(
-                        f"restore overlay permission to {original_op}",
-                        lambda: set_overlay_appop(device, original_op),
-                    )
-
-            if errors:
-                message = "Could not restore capture device settings. " + ". ".join(errors)
-                if capture_failed:
-                    print(f"Warning: {message}", file=sys.stderr)
-                else:
-                    # Do not publish a new screenshot set if temporary setup could not be undone.
-                    raise CaptureError(message)
+        try:
+            if not restore_capture_setup(device):
+                raise CaptureError("The screenshot preferences backup disappeared.")
+        except (CaptureError, OSError, subprocess.SubprocessError) as error:
+            message = f"{error} Reconnect the device and use --restore-only before capturing again."
+            if capture_failed:
+                print(f"Warning: {message}", file=sys.stderr)
             else:
-                print("Restored the original Middor touch mode and overlay permission", flush=True)
+                # Do not publish a new screenshot set if temporary setup could not be undone.
+                raise CaptureError(message) from error
 
 
 def png_size(data):
@@ -415,7 +461,12 @@ def open_clock(device):
         "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", clock
     )
     click(device, clock, "Stopwatch")
-    time.sleep(0.5)
+    # Pause a running demo stopwatch when the Clock app exposes its pause control.
+    stopwatch = wait_for_ui(device, clock, "Stopwatch")
+    pause = find_node(stopwatch, clock, "Pause", "Pause stopwatch", "Stop", "Stop stopwatch")
+    if pause is not None:
+        device.tap(pause)
+        time.sleep(0.5)
     return clock
 
 
@@ -474,18 +525,16 @@ def wait_for_mirror(device, pid, clock, timeout=30):
 
 
 def automatic_capture(device, screenshots):
-    clock = open_clock(device)
-    device.launch("-n", MAIN_ACTIVITY)
-    wait_for_ui(device, PACKAGE, START_BUTTON)
-    screenshots.capture(LANDING)
+    # Apply the same profile before launching Middor, not by locating individual Settings controls.
+    with capture_setup(device):
+        clock = open_clock(device)
+        device.launch("-n", MAIN_ACTIVITY)
+        wait_for_ui(device, PACKAGE, START_BUTTON)
+        screenshots.capture(LANDING)
 
-    click(device, PACKAGE, "Settings")
-    settings = wait_for_touch_mode(device)
-    require_switch(settings, "Flip Horizontally", True)
-    require_switch(settings, "Rotate 180°", False)
-    # Show the actual user preferences rather than the temporary capture configuration.
-    screenshots.capture(SETTINGS)
-    with blocked_capture_setup(device, settings):
+        click(device, PACKAGE, "Settings")
+        wait_for_ui(device, PACKAGE, "App Info", "Permissions")
+        screenshots.capture(SETTINGS)
         device.back()
         wait_for_ui(device, PACKAGE, START_BUTTON)
 
@@ -541,8 +590,12 @@ def main():
     parser.add_argument(
         "-s", "--serial", help="ADB device serial (defaults to ANDROID_SERIAL or the only attached device)"
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--guided", action="store_true", help="Confirm each screen manually instead of navigating with UI Automator"
+    )
+    mode.add_argument(
+        "--restore-only", action="store_true", help="Restore an interrupted capture's device backup without building or taking screenshots"
     )
     args = parser.parse_args()
     try:
@@ -560,17 +613,22 @@ def main():
         ):
             raise CaptureError("Use a fully booted Android 14 QPR2 or newer test device.")
 
+        if args.restore_only:
+            if not restore_capture_setup(device):
+                print("No interrupted screenshot capture to restore.")
+            return 0
+
         print(f"Building Middor for screenshot capture on {serial}", flush=True)
         wrapper = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
         subprocess.run([str(wrapper), ":app:assembleDebug"], cwd=ROOT, check=True)
         device.run("install", "-r", str(APK), timeout=180)
         try:
-            device.stop_middor()
             with tempfile.TemporaryDirectory(
                 prefix=".middor-screenshots-", dir=OUTPUT.parent
             ) as staging:
                 screenshots = ScreenshotSet(device, Path(staging))
                 if args.guided:
+                    device.stop_middor()
                     guided_capture(device, screenshots)
                 else:
                     automatic_capture(device, screenshots)

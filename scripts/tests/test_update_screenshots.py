@@ -1,5 +1,7 @@
+import base64
 import importlib.util
 from pathlib import Path
+import shlex
 import struct
 import subprocess
 import tempfile
@@ -13,6 +15,30 @@ spec = importlib.util.spec_from_file_location(
 )
 update = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(update)
+
+# Golden PreferenceMap generated independently with AndroidX DataStore 1.3.0's PreferencesProto.
+CAPTURE_PROFILE = base64.b64decode(
+    "CiQKGnVzZXJfc2V0dGluZ3MudGhlbWVfb3B0aW9uEgYqBERBUksKIwoddXNlcl9zZXR0aW5ncy5z"
+    "dGFydF9vbl9sYXVuY2gSAggACiIKHHVzZXJfc2V0dGluZ3Mua2VlcF9zY3JlZW5fb24SAggACiUK"
+    "H3VzZXJfc2V0dGluZ3MuZmxpcF9ob3Jpem9udGFsbHkSAggBCh8KGXVzZXJfc2V0dGluZ3MudXBz"
+    "aWRlX2Rvd24SAggACiYKIHVzZXJfc2V0dGluZ3MucmVtb3ZlX3N5c3RlbV9iYXJzEgIIAAonCiF1"
+    "c2VyX3NldHRpbmdzLnN0YXJ0X2RlbGF5X3NlY29uZHMSAhgACiUKGHVzZXJfc2V0dGluZ3MudG91"
+    "Y2hfbW9kZRIJKgdCTE9DS0VECiIKHHVzZXJfc2V0dGluZ3MudG91Y2hfZmVlZGJhY2sSAggACjIK"
+    "I3VzZXJfc2V0dGluZ3MuY2xvc2VfYnV0dG9uX3Bvc2l0aW9uEgsqCURSQUdHQUJMRQolChx1c2Vy"
+    "X3NldHRpbmdzLmNsb3NlX2J1dHRvbl94EgUVAACAPwolChx1c2VyX3NldHRpbmdzLmNsb3NlX2J1"
+    "dHRvbl95EgUVAAAAAAogChp1c2VyX3NldHRpbmdzLnRhcF9kdXJhdGlvbhICGCg="
+)
+ORIGINAL_PREFERENCES = update.encode_preferences({
+    "user_settings.theme_option": "LIGHT",
+    "user_settings.start_on_launch": True,
+    "user_settings.flip_horizontally": False,
+    "user_settings.upside_down": True,
+    "user_settings.remove_system_bars": True,
+    "user_settings.start_delay_seconds": 30,
+    "user_settings.touch_mode": "PASSTHROUGH",
+    "user_settings.close_button_position": "BOTTOM_LEFT",
+    "unknown.preference": "Keep these original bytes",
+})
 
 
 def make_png(width=2, height=3, colour=1):
@@ -41,12 +67,13 @@ def element(package, text="", description="", **attributes):
 
 
 class FakeDevice:
-    """A prepared test device that models the expected screen transitions."""
+    """A test device that models private files, permissions and screen transitions."""
 
     clock = update.CLOCK_PACKAGES[0]
 
     def __init__(self, single_app=False, consent_button="Continue", modern=False,
-                 touch_mode="Blocked", overlay_mode="allow", emulator=True, uid_mode=None):
+                 preferences=ORIGINAL_PREFERENCES, overlay_mode="allow", emulator=True,
+                 uid_mode=None, stopwatch_running=False):
         self.scene = None
         self.single_app = single_app
         self.consent_button = consent_button
@@ -56,11 +83,15 @@ class FakeDevice:
         self.captures = []
         self.capture_settings = []
         self.images = []
-        self.touch_mode = touch_mode
+        self.original_preferences = preferences
+        self.private_dirs = {"files", update.PREFERENCES_DIR}
+        self.private_files = {"files/unrelated.txt": b"keep this file"}
+        if preferences is not None:
+            self.private_files[update.PREFERENCES_FILE] = preferences
         self.overlay_mode = overlay_mode
         self.uid_mode = uid_mode
         self.emulator = emulator
-        self.mode_changes = []
+        self.stopwatch_running = stopwatch_running
         self.overlay_changes = []
         self.projection = update.PACKAGE
         self.log = "Preview frame ready after 200ms\nPreview visible=true type=2038"
@@ -70,6 +101,50 @@ class FakeDevice:
 
     def launch(self, *args):
         self.scene = "clock" if self.clock in args else "landing"
+
+    @property
+    def preferences(self):
+        return self.private_files.get(update.PREFERENCES_FILE)
+
+    def run_as(self, *args, input_data=None):
+        cmd = args[0]
+        files = self.private_files
+        dirs = self.private_dirs
+        if cmd == "sh" and args[1] == "-c":
+            words = shlex.split(args[2])
+            if words[:3] == ["if", "[", "-e"]:
+                return b"yes" if words[3] in files or words[3] in dirs else b"no"
+            if words[:2] == ["cat", ">"] and input_data is not None:
+                files[words[2]] = input_data
+                return b""
+        if cmd == "mkdir":
+            path = args[-1]
+            if path in dirs and "-p" not in args:
+                raise update.CaptureError("Directory already exists")
+            dirs.add(path)
+        elif cmd == "touch":
+            files.setdefault(args[1], b"")
+        elif cmd == "cat":
+            if args[1] not in files:
+                raise update.CaptureError("File does not exist")
+            return files[args[1]]
+        elif cmd == "mv":
+            source, destination = args[-2:]
+            if source not in files:
+                raise update.CaptureError("Source does not exist")
+            if self.scene != "stopped":
+                raise AssertionError("Middor must be stopped before replacing preferences")
+            files[destination] = files.pop(source)
+        elif cmd == "rm" and args[1] == "-f":
+            for name in args[2:]:
+                files.pop(name, None)
+        elif cmd == "rmdir":
+            if any(name.startswith(args[1] + "/") for name in files):
+                raise update.CaptureError("Backup directory is not empty")
+            dirs.remove(args[1])
+        else:
+            raise AssertionError(f"Unexpected private file operation: {args}")
+        return b""
 
     def shell(self, *args):
         if args == ("getprop", "ro.build.version.sdk"):
@@ -110,7 +185,7 @@ class FakeDevice:
             if scene == "consent":
                 scene += ":single" if self.single_app else ":entire"
             self.captures.append(scene)
-            self.capture_settings.append((self.touch_mode, self.overlay_mode))
+            self.capture_settings.append((self.preferences, self.overlay_mode))
             data = make_png(colour=len(self.captures))
             self.images.append(data)
             return data
@@ -120,6 +195,8 @@ class FakeDevice:
         root = ET.Element("hierarchy")
         if self.scene == "clock":
             root.append(element(self.clock, description="Stopwatch"))
+            if self.stopwatch_running:
+                root.append(element(self.clock, description="Pause"))
         elif self.scene == "landing":
             root.extend([
                 element(update.PACKAGE, update.START_BUTTON),
@@ -127,19 +204,11 @@ class FakeDevice:
                 element(update.PACKAGE, description="Help"),
             ])
         elif self.scene == "settings":
+            # Settings controls can be offscreen or merged by Compose. No switch lookup is needed.
             root.extend([
                 element(update.PACKAGE, "Permissions"),
-                element(update.PACKAGE, "Touch mode"),
-                element(update.PACKAGE, self.touch_mode),
-                element(update.PACKAGE, "Flip Horizontally", bounds="[10,110][150,130]"),
-                element(update.PACKAGE, "Rotate 180°", bounds="[10,210][150,230]"),
-                element(update.PACKAGE, checked="true", bounds="[200,100][250,140]",
-                        **{"class": "android.widget.Switch"}),
-                element(update.PACKAGE, checked="false", bounds="[200,200][250,240]",
-                        **{"class": "android.widget.Switch"}),
+                element(update.PACKAGE, "App Info"),
             ])
-        elif self.scene == "touch-mode-menu":
-            root.extend(element(update.PACKAGE, mode) for mode in update.TOUCH_MODES)
         elif self.scene == "help":
             root.append(element(update.PACKAGE, "Instructions"))
         elif self.scene == "consent":
@@ -165,25 +234,19 @@ class FakeDevice:
     def tap(self, node):
         label = node.get("text") or node.get("content-desc")
         if self.scene == "clock":
-            self.assert_label(label, "Stopwatch")
+            if label == "Pause" and self.stopwatch_running:
+                self.stopwatch_running = False
+            else:
+                self.assert_label(label, "Stopwatch")
         elif self.scene == "landing":
             if label == update.START_BUTTON and (
-                self.touch_mode != "Blocked"
+                self.preferences != CAPTURE_PROFILE
                 or (self.overlay_mode != "allow" and self.uid_mode != "allow")
             ):
-                raise AssertionError("Mirroring needs Blocked mode and overlay permission")
+                raise AssertionError("Mirroring needs the capture profile and overlay permission")
             self.scene = {
                 "Settings": "settings", "Help": "help", update.START_BUTTON: "consent",
             }[label]
-        elif self.scene == "settings":
-            self.assert_label(label, self.touch_mode)
-            self.scene = "touch-mode-menu"
-        elif self.scene == "touch-mode-menu":
-            if label not in update.TOUCH_MODES:
-                raise AssertionError(f"Unexpected touch mode {label}")
-            self.touch_mode = label
-            self.mode_changes.append(label)
-            self.scene = "settings"
         elif self.scene == "consent" and label == self.entire_label:
             self.scene = "scope-menu"
         elif self.scene == "scope-menu":
@@ -240,6 +303,12 @@ class ScreenshotTests(unittest.TestCase):
         for name in update.SCREENSHOTS:
             self.assertEqual((self.output / name).read_bytes(), b"old image")
 
+    def assert_preferences_restored(self, device):
+        self.assertEqual(device.preferences, device.original_preferences)
+        self.assertEqual(device.private_files["files/unrelated.txt"], b"keep this file")
+        self.assertNotIn(update.BACKUP_DIR, device.private_dirs)
+        self.assertFalse(any(name.startswith(update.BACKUP_DIR + "/") for name in device.private_files))
+
     def test_select_serial(self):
         header = "List of devices attached\n"
         self.assertEqual(update.select_serial(header + "emulator-5554\tdevice\n", None), "emulator-5554")
@@ -262,6 +331,35 @@ class ScreenshotTests(unittest.TestCase):
                 ["adb", "-s", "emulator-5554", "exec-out", "screencap", "-p"],
                 capture_output=True, timeout=30, check=False,
             )
+
+    def test_private_binary_write_uses_current_user_and_raw_adb_shell(self):
+        results = [b"10\n", b"", CAPTURE_PROFILE]
+        with patch.object(update.subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=result, stderr=b"") for result in results
+        ]) as run:
+            device = update.Device("adb", "emulator-5554")
+            device.run_as("sh", "-c", "cat > 'file with spaces'", input_data=CAPTURE_PROFILE)
+            self.assertEqual(device.run_as("cat", "file with spaces"), CAPTURE_PROFILE)
+        self.assertEqual(run.call_args_list[0].args[0], [
+            "adb", "-s", "emulator-5554", "shell", "am", "get-current-user",
+        ])
+        for actual, expected in zip(run.call_args_list[1:], (
+            ["sh", "-c", "cat > 'file with spaces'"], ["cat", "file with spaces"],
+        )):
+            command = actual.args[0]
+            self.assertEqual(command[:-1], ["adb", "-s", "emulator-5554", "shell", "-T", "-e", "none"])
+            self.assertEqual(shlex.split(command[-1]), ["run-as", update.PACKAGE, "--user", "10", *expected])
+        self.assertEqual(run.call_args_list[1].kwargs["input"], CAPTURE_PROFILE)
+        self.assertNotIn("input", run.call_args_list[2].kwargs)
+
+    def test_capture_profile_matches_androidx_preference_map(self):
+        self.assertEqual(update.encode_preferences(update.CAPTURE_PREFERENCES), CAPTURE_PROFILE)
+        self.assertEqual(update.protobuf_varint(128), b"\x80\x01")
+        self.assertEqual(update.encode_preferences({}), b"")
+        with self.assertRaises(ValueError):
+            update.encode_preferences({"negative": -1})
+        with self.assertRaises(TypeError):
+            update.encode_preferences({"unsupported": []})
 
     def test_emulator_detection(self):
         self.assertTrue(update.Device("adb", "emulator-5554").is_emulator())
@@ -334,7 +432,7 @@ class ScreenshotTests(unittest.TestCase):
                 screenshots = update.ScreenshotSet(device, self.staging)
                 update.automatic_capture(device, screenshots)
                 self.assert_originals_unchanged()
-                self.assertEqual(device.mode_changes, [])
+                self.assert_preferences_restored(device)
                 self.assertEqual(device.overlay_changes, [])
                 self.assertEqual(device.captures, [
                     "landing", "settings", "help", "consent:single", "picker", "mirror",
@@ -348,29 +446,28 @@ class ScreenshotTests(unittest.TestCase):
                     (self.output / name).write_bytes(b"old image")
         self.assertEqual((self.output / "unrelated.txt").read_text(), "keep me")
 
-    def test_automatic_capture_temporarily_prepares_a_fresh_emulator(self):
-        for mode, overlay, emulator, uid, expected_overlay_changes in (
-            ("Remapped", None, True, None, ["allow", "default"]),
-            ("Pass-through", "ignore", True, None, ["allow", "ignore"]),
-            ("Blocked", "deny", True, None, ["allow", "deny"]),
-            ("Remapped", "allow", False, None, []),
-            ("Remapped", "default", True, "allow", []),
+    def test_automatic_capture_prepares_arbitrary_preferences_or_a_fresh_install(self):
+        for preferences, overlay, emulator, uid, expected_overlay_changes in (
+            (None, None, True, None, ["allow", "default"]),
+            (ORIGINAL_PREFERENCES, "ignore", True, None, ["allow", "ignore"]),
+            (b"", "deny", True, None, ["allow", "deny"]),
+            (ORIGINAL_PREFERENCES, "allow", False, None, []),
+            (ORIGINAL_PREFERENCES, "default", True, "allow", []),
         ):
-            with self.subTest(mode=mode, overlay=overlay, emulator=emulator, uid=uid):
-                device = FakeDevice(touch_mode=mode, overlay_mode=overlay, emulator=emulator, uid_mode=uid)
+            with self.subTest(preferences=preferences, overlay=overlay, emulator=emulator, uid=uid):
+                device = FakeDevice(preferences=preferences, overlay_mode=overlay, emulator=emulator,
+                                    uid_mode=uid, stopwatch_running=True)
                 screenshots = update.ScreenshotSet(device, self.staging)
                 update.automatic_capture(device, screenshots)
                 self.assertEqual(device.captures, [
                     "landing", "settings", "help", "consent:single", "picker", "mirror",
                 ])
-                self.assertEqual(device.capture_settings[1], (mode, overlay))
-                self.assertEqual(device.capture_settings[-1][0], "Blocked")
-                self.assertTrue(device.capture_settings[-1][1] == "allow" or uid == "allow")
-                self.assertEqual(device.touch_mode, mode)
+                self.assertEqual([prefs for prefs, _ in device.capture_settings], [CAPTURE_PROFILE] * 6)
+                self.assertTrue(all(op == "allow" or uid == "allow" for _, op in device.capture_settings))
+                self.assertFalse(device.stopwatch_running)
+                self.assert_preferences_restored(device)
                 self.assertEqual(device.overlay_mode, (overlay or "default"))
                 self.assertEqual(device.uid_mode, uid)
-                expected_mode_changes = ["Blocked", mode] if mode != "Blocked" else []
-                self.assertEqual(device.mode_changes, expected_mode_changes)
                 self.assertEqual(device.overlay_changes, expected_overlay_changes)
                 self.assert_originals_unchanged()
 
@@ -380,36 +477,51 @@ class ScreenshotTests(unittest.TestCase):
             (True, "ignore", "UID-level overlay restriction"),
         ):
             with self.subTest(emulator=emulator, uid=uid):
-                device = FakeDevice(touch_mode="Remapped", overlay_mode="default",
-                                    emulator=emulator, uid_mode=uid)
+                device = FakeDevice(overlay_mode="default", emulator=emulator, uid_mode=uid)
                 screenshots = update.ScreenshotSet(device, self.staging)
                 with self.assertRaisesRegex(update.CaptureError, message):
                     update.automatic_capture(device, screenshots)
-                self.assertEqual(device.captures, ["landing", "settings"])
-                self.assertEqual(device.mode_changes, [])
+                self.assertEqual(device.captures, [])
+                self.assert_preferences_restored(device)
                 self.assertEqual(device.overlay_changes, [])
                 self.assert_originals_unchanged()
 
-    def test_failed_mode_switch_still_restores_original_settings(self):
-        device = FakeDevice(touch_mode="Remapped", overlay_mode="ignore")
+    def test_failed_profile_install_still_restores_original_settings(self):
+        device = FakeDevice(overlay_mode="ignore")
         screenshots = update.ScreenshotSet(device, self.staging)
-        select = update.select_touch_mode
+        write = update.write_private_file
 
-        def fail_after_switch(device, tree, target):
-            select(device, tree, target)
-            if target == "Blocked":
-                raise update.CaptureError("mode switch failed")
+        def fail_after_install(device, temporary, destination, data):
+            write(device, temporary, destination, data)
+            if destination == update.PREFERENCES_FILE:
+                raise update.CaptureError("profile installation failed")
 
-        with patch.object(update, "select_touch_mode", side_effect=fail_after_switch):
-            with self.assertRaisesRegex(update.CaptureError, "mode switch failed"):
+        with patch.object(update, "write_private_file", side_effect=fail_after_install):
+            with self.assertRaisesRegex(update.CaptureError, "profile installation failed"):
                 update.automatic_capture(device, screenshots)
-        self.assertEqual(device.touch_mode, "Remapped")
-        self.assertEqual(device.mode_changes, ["Blocked", "Remapped"])
-        self.assertEqual(device.overlay_changes, ["allow", "ignore"])
+        self.assert_preferences_restored(device)
+        self.assertEqual(device.overlay_changes, [])
         self.assert_originals_unchanged()
 
-    def test_failed_permission_grant_restores_appop_without_switching_mode(self):
-        device = FakeDevice(touch_mode="Remapped", overlay_mode="deny")
+    def test_corrupt_profile_transfer_restores_backup_without_granting_permission(self):
+        device = FakeDevice(overlay_mode="ignore")
+        screenshots = update.ScreenshotSet(device, self.staging)
+        private = device.run_as
+
+        def corrupt_readback(*args, **kwargs):
+            if args == ("cat", update.PROFILE_TEMP):
+                return b"truncated data"
+            return private(*args, **kwargs)
+
+        with patch.object(device, "run_as", side_effect=corrupt_readback):
+            with self.assertRaisesRegex(update.CaptureError, "Could not verify the temporary file"):
+                update.automatic_capture(device, screenshots)
+        self.assert_preferences_restored(device)
+        self.assertEqual(device.overlay_changes, [])
+        self.assert_originals_unchanged()
+
+    def test_failed_permission_grant_restores_appop_and_preferences(self):
+        device = FakeDevice(overlay_mode="deny")
         screenshots = update.ScreenshotSet(device, self.staging)
         set_appop = update.set_overlay_appop
 
@@ -422,40 +534,116 @@ class ScreenshotTests(unittest.TestCase):
         with patch.object(update, "set_overlay_appop", side_effect=fail_after_grant):
             with self.assertRaisesRegex(update.CaptureError, "permission verification failed"):
                 update.automatic_capture(device, screenshots)
-        self.assertEqual(device.touch_mode, "Remapped")
-        self.assertEqual(device.mode_changes, [])
+        self.assert_preferences_restored(device)
         self.assertEqual(device.overlay_mode, "deny")
         self.assertEqual(device.overlay_changes, ["allow", "deny"])
         self.assertTrue(device.stopped)
         self.assert_originals_unchanged()
 
     def test_interrupt_during_mirror_restores_original_settings(self):
-        device = FakeDevice(touch_mode="Pass-through", overlay_mode="default")
+        device = FakeDevice(overlay_mode="default")
         screenshots = update.ScreenshotSet(device, self.staging)
         with patch.object(update, "wait_for_mirror", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 update.automatic_capture(device, screenshots)
-        self.assertEqual(device.touch_mode, "Pass-through")
+        self.assert_preferences_restored(device)
         self.assertEqual(device.overlay_mode, "default")
         self.assertTrue(device.stopped)
         self.assert_originals_unchanged()
 
-    def test_failed_mode_restoration_does_not_skip_permission_restoration(self):
-        device = FakeDevice(touch_mode="Remapped", overlay_mode="default")
+    def test_failed_preferences_restoration_keeps_backup_and_restores_permission(self):
+        device = FakeDevice(overlay_mode="default")
         screenshots = update.ScreenshotSet(device, self.staging)
-        with patch.object(update, "restore_touch_mode", side_effect=update.CaptureError("UI unavailable")):
+        private = device.run_as
+
+        def fail_restoring(*args, **kwargs):
+            if args == ("mv", "-f", update.BACKUP_FILE, update.PREFERENCES_FILE):
+                raise update.CaptureError("Backup unavailable")
+            return private(*args, **kwargs)
+
+        with patch.object(device, "run_as", side_effect=fail_restoring):
             with self.assertRaisesRegex(update.CaptureError, "Could not restore capture device settings"):
                 update.automatic_capture(device, screenshots)
         self.assertEqual(device.captures[-1], "mirror")
         self.assertEqual(device.overlay_changes, ["allow", "default"])
         self.assertEqual(device.overlay_mode, "default")
+        self.assertEqual(device.private_files[update.BACKUP_FILE], ORIGINAL_PREFERENCES)
+        self.assert_originals_unchanged()
+        self.assertTrue(update.restore_capture_setup(device))
+        self.assert_preferences_restored(device)
+
+    def test_failed_permission_restoration_keeps_mode_and_restores_preferences(self):
+        device = FakeDevice(overlay_mode="ignore")
+        screenshots = update.ScreenshotSet(device, self.staging)
+        set_appop = update.set_overlay_appop
+
+        def fail_restoring(device, mode):
+            if mode == "ignore":
+                raise update.CaptureError("Permission unavailable")
+            return set_appop(device, mode)
+
+        with patch.object(update, "set_overlay_appop", side_effect=fail_restoring):
+            with self.assertRaisesRegex(update.CaptureError, "Could not restore capture device settings"):
+                update.automatic_capture(device, screenshots)
+        self.assertEqual(device.preferences, ORIGINAL_PREFERENCES)
+        self.assertEqual(device.private_files[update.BACKUP_APP_OP], b"ignore")
+        self.assert_originals_unchanged()
+        self.assertTrue(update.restore_capture_setup(device))
+        self.assertEqual(device.overlay_mode, "ignore")
+        self.assert_preferences_restored(device)
+
+    def test_unfinished_capture_is_not_overwritten_and_can_be_recovered(self):
+        device = FakeDevice(overlay_mode="allow")
+        device.private_dirs.add(update.BACKUP_DIR)
+        device.private_files[update.BACKUP_FILE] = device.private_files[update.PREFERENCES_FILE]
+        device.private_files[update.PREFERENCES_FILE] = CAPTURE_PROFILE
+        device.private_files[update.BACKUP_APP_OP] = b"default"
+        screenshots = update.ScreenshotSet(device, self.staging)
+        with self.assertRaisesRegex(update.CaptureError, "unfinished Middor screenshot backup"):
+            update.automatic_capture(device, screenshots)
+        self.assertEqual(device.private_files[update.BACKUP_FILE], ORIGINAL_PREFERENCES)
+        self.assertEqual(device.preferences, CAPTURE_PROFILE)
+        self.assertEqual(device.overlay_changes, [])
+        self.assertTrue(update.restore_capture_setup(device))
+        self.assertEqual(device.overlay_mode, "default")
+        self.assert_preferences_restored(device)
+        self.assertFalse(update.restore_capture_setup(device))
         self.assert_originals_unchanged()
 
-    def test_wrong_flip_is_rejected(self):
-        device = FakeDevice()
-        device.scene = "settings"
-        with self.assertRaisesRegex(update.CaptureError, "Flip Horizontally off"):
-            update.require_switch(device.read_ui(), "Flip Horizontally", False)
+    @unittest.skipUnless(update.os.name == "posix", "Requires POSIX shell utilities")
+    def test_profile_backup_and_restore_with_real_files_and_shell_commands(self):
+        for index, original in enumerate((None, b"", ORIGINAL_PREFERENCES)):
+            with self.subTest(original=original):
+                device = FakeDevice(overlay_mode="ignore")
+                app_dir = self.root / f"app data {index}"
+                prefs = app_dir / update.PREFERENCES_FILE
+                prefs.parent.mkdir(parents=True)
+                if original is not None:
+                    prefs.write_bytes(original)
+                unrelated = app_dir / "files/unrelated.txt"
+                unrelated.write_bytes(b"preserve")
+
+                def local_run_as(*args, input_data=None):
+                    result = subprocess.run(
+                        args, cwd=app_dir, input=input_data, capture_output=True, check=False
+                    )
+                    if result.returncode:
+                        raise update.CaptureError(result.stderr.decode())
+                    return result.stdout
+
+                with patch.object(device, "run_as", side_effect=local_run_as):
+                    with self.assertRaisesRegex(update.CaptureError, "capture failed"):
+                        with update.capture_setup(device):
+                            self.assertEqual(prefs.read_bytes(), CAPTURE_PROFILE)
+                            if original is None:
+                                self.assertTrue((app_dir / update.BACKUP_ABSENT).is_file())
+                            else:
+                                self.assertEqual((app_dir / update.BACKUP_FILE).read_bytes(), original)
+                            raise update.CaptureError("capture failed")
+                self.assertEqual(prefs.read_bytes() if prefs.exists() else None, original)
+                self.assertFalse((app_dir / update.BACKUP_DIR).exists())
+                self.assertEqual(unrelated.read_bytes(), b"preserve")
+                self.assertEqual(device.overlay_mode, "ignore")
 
     def test_consent_never_continues_with_entire_screen_or_another_app_selected(self):
         device = FakeDevice(single_app=False)
@@ -512,7 +700,7 @@ class ScreenshotTests(unittest.TestCase):
 
     def test_main_builds_installs_captures_and_cleans_up(self):
         for fail in (False, True):
-            device = FakeDevice(touch_mode="Remapped", overlay_mode="default")
+            device = FakeDevice(overlay_mode="default")
             with (
                 patch.object(update.sys, "argv", ["update-screenshots.py", "--serial", "emulator-5554"]),
                 patch.object(update, "adb_path", return_value="adb"),
@@ -543,9 +731,29 @@ class ScreenshotTests(unittest.TestCase):
                 ])
                 self.assertTrue(device.stopped)
                 self.assertTrue(device.cleaned)
-                self.assertEqual(device.touch_mode, "Remapped")
+                self.assert_preferences_restored(device)
                 self.assertEqual(device.overlay_mode, "default")
                 self.assertFalse(list(self.root.glob(".middor-screenshots-*")))
+
+    def test_restore_only_never_builds_installs_or_captures(self):
+        device = FakeDevice(preferences=None, overlay_mode="allow")
+        device.private_dirs.add(update.BACKUP_DIR)
+        device.private_files[update.BACKUP_ABSENT] = b""
+        device.private_files[update.BACKUP_APP_OP] = b"ignore"
+        device.private_files[update.PREFERENCES_FILE] = CAPTURE_PROFILE
+        with (
+            patch.object(update.sys, "argv", ["update-screenshots.py", "--restore-only"]),
+            patch.object(update, "adb_path", return_value="adb"),
+            patch.object(update, "run_adb", return_value=b"List of devices attached\nemulator-5554\tdevice\n"),
+            patch.object(update, "Device", return_value=device),
+            patch.object(update.subprocess, "run") as build,
+        ):
+            self.assertEqual(update.main(), 0)
+            build.assert_not_called()
+        self.assert_preferences_restored(device)
+        self.assertEqual(device.overlay_mode, "ignore")
+        self.assertEqual(device.installs, [])
+        self.assertEqual(device.captures, [])
 
 
 if __name__ == "__main__":
