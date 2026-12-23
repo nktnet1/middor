@@ -19,45 +19,10 @@ With built-in support for horizontal flip and 180° rotation, Middor can be used
 - View mirrored images and videos
 
 Middor only supports devices running Android 14 QPR2 or higher, as it
-relies on the single app screen sharing feature.
-
-For more details, see
+relies on the single app screen sharing feature. For more details, see
 [Android 14 - App Screen Sharing](https://developer.android.com/about/versions/14/features/app-screen-sharing).
 
-## Touch mode
-
-Choose **Touch mode** in Settings before mirroring:
-
-- **Remapped** (default): gestures follow flips and rotations and replay when
-  you lift your fingers.
-- **Blocked**: view-only mirroring.
-- **Pass-through**: interact directly with the screen beneath the mirror
-  using the original touch positions.
-
-For Remapped and Pass-through, enable **Middor Touch** in Android
-Accessibility settings.
-
 For usage instructions, see [Discussion #2](https://github.com/nktnet1/middor/discussions/2).
-
-## Keep screen on
-
-Enable **Keep screen on** in Settings before starting the mirror to prevent
-automatic screen timeout while mirroring in any touch mode.
-It is disabled by default. Stopping the mirror restores normal screen timeout
-behaviour, and you can still lock your device manually.
-
-## Floating menu
-
-**Draggable** is the default menu position, starting at the top right.
-Drag the floating Middor icon to move it. Its last dragged position is saved.
-Choose a fixed corner under **Menu position** in Settings to keep the icon in place.
-Tap the icon to open or hide the menu, or tap outside to dismiss it.
-Outside touches keep the usual behaviour for the selected touch mode.
-Menu actions:
-
-- **Flip Horizontally** and **Rotate 180°**: apply changes to the current mirror
-  session immediately, without closing the menu or changing saved preferences.
-- **Close**: stop mirroring.
 
 ## Permissions
 
