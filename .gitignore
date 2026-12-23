@@ -31,3 +31,7 @@ local.properties
 *.bundle
 *.patch
 *.tar.gz
+
+# Python screenshot tooling
+__pycache__/
+/metadata/en-US/images/.middor-screenshots-*/

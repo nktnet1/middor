@@ -105,27 +105,6 @@ fun HelpScreen(navController: NavController) {
                 )
             }
 
-            Spacer(Modifier.height(36.dp))
-            Text(
-                stringResource(R.string.notes_title),
-                style = MaterialTheme.typography.titleLarge,
-            )
-            HorizontalDivider(
-                Modifier.padding(top = 6.dp, bottom = 12.dp),
-                DividerDefaults.Thickness,
-                DividerDefaults.color
-            )
-
-            SelectionContainer {
-                Text(
-                    text = listOf(
-                        stringResource(R.string.help_overlay_note),
-                        stringResource(R.string.help_remove_system_bars),
-                        stringResource(R.string.help_keep_screen_on)
-                    ).joinToString("\n\n"),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
             Spacer(Modifier.height(32.dp))
         }
     }
