@@ -2,6 +2,7 @@ package org.nktnet.middor.services
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -87,7 +88,7 @@ internal class MirrorOverlayView(
         setBackgroundResource(R.drawable.mirror_menu_button_background)
         setImageResource(R.drawable.monochrome_icon)
         scaleType = ImageView.ScaleType.FIT_CENTER
-        setColorFilter(Color.WHITE)
+        imageTintList = ColorStateList.valueOf(context.getColor(R.color.middor_teal))
     }
     val menuPanel = MirrorMenuView(context, ::onMenuTouch, ::selectMenuAction)
     // Pass-through hosts the icon and the expanded menu in their own small windows.

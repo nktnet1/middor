@@ -10,11 +10,13 @@ import android.view.View
 import android.widget.CheckedTextView
 import android.widget.TextView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.nktnet.middor.R
+import org.nktnet.middor.config.TouchMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -24,6 +26,35 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34, 36])
 class MirrorMenuViewTest {
+    @Test
+    fun floatingButtonRendersTheOriginalLogoPalette() {
+        val context = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_Middor)
+        val button = MirrorOverlayView(context, TouchMode.BLOCKED, {}).menuButton
+        val size = button.layoutParams.width
+        val teal = Color.rgb(42, 150, 176)
+        val charcoal = Color.rgb(23, 23, 23)
+        val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+        button.measure(spec, spec)
+        button.layout(0, 0, size, size)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        try {
+            button.draw(Canvas(bitmap))
+            val pixels = IntArray(size * size)
+            bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+            assertTrue(charcoal in pixels)
+            assertFalse(Color.WHITE in pixels)
+            // The teal outline and the logo must both remain visible.
+            assertTrue((0 until size / 16).any { y ->
+                (size / 3 until size * 2 / 3).any { x -> bitmap.getPixel(x, y) == teal }
+            })
+            assertTrue((size / 4 until size * 3 / 4).any { y ->
+                (size / 4 until size * 3 / 4).any { x -> bitmap.getPixel(x, y) == teal }
+            })
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Test
     fun smallerCloseIconAlignsWithCheckMarksInBothLayoutDirections() = assertMenuAppearance()
 

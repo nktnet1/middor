@@ -502,7 +502,8 @@ class MirrorServiceTest {
             assertEquals(ImageView.ScaleType.FIT_CENTER, window.menuButton.scaleType)
             val buttonBackground = window.menuButton.background as GradientDrawable
             assertEquals(GradientDrawable.OVAL, buttonBackground.shape)
-            assertEquals(Color.rgb(42, 150, 176), buttonBackground.color?.defaultColor)
+            assertEquals(Color.rgb(23, 23, 23), buttonBackground.color?.defaultColor)
+            assertEquals(Color.rgb(42, 150, 176), window.menuButton.imageTintList?.defaultColor)
             assertTrue(window.menuButton.performClick())
             layout(window.width, window.height)
             val bounds = checkNotNull(window.menuPanelWindowBounds())
