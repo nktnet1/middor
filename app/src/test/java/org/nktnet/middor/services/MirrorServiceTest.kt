@@ -20,7 +20,9 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
+import android.widget.CheckedTextView
 import android.widget.ImageButton
+import android.widget.ImageView
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +33,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.nktnet.middor.R
 import org.nktnet.middor.config.MenuLocation
 import org.nktnet.middor.config.MenuPosition
 import org.nktnet.middor.config.TouchMode
@@ -493,14 +496,32 @@ class MirrorServiceTest {
             }
             assertTransform(320f, 180f)
             assertControlsReady(window)
+            assertEquals(R.drawable.monochrome_icon, shadowOf(window.menuButton.drawable).createdFromResId)
+            assertEquals(ImageView.ScaleType.FIT_CENTER, window.menuButton.scaleType)
             assertTrue(window.menuButton.performClick())
             layout(window.width, window.height)
+            val bounds = checkNotNull(window.menuPanelWindowBounds())
+            val flip = window.menuPanel.getChildAt(0) as CheckedTextView
+            val rotate = window.menuPanel.getChildAt(1) as CheckedTextView
+            assertTrue(flip.isChecked)
+            assertFalse(rotate.isChecked)
             window.menuPanel.performAction(MenuTarget.FLIP)
             assertTransform(80f, 180f)
-            assertTrue(window.menuButton.performClick())
-            layout(window.width, window.height)
+            assertEquals(bounds, window.menuPanelWindowBounds())
+            assertFalse(flip.isChecked)
+            assertFalse(rotate.isChecked)
             window.menuPanel.performAction(MenuTarget.ROTATE)
             assertTransform(320f, 620f)
+            assertEquals(bounds, window.menuPanelWindowBounds())
+            assertFalse(flip.isChecked)
+            assertTrue(rotate.isChecked)
+            window.menuPanel.performAction(MenuTarget.FLIP)
+            assertTransform(80f, 620f)
+            assertTrue(flip.isChecked)
+            window.menuPanel.performAction(MenuTarget.FLIP)
+            assertTransform(320f, 620f)
+            assertFalse(flip.isChecked)
+            assertEquals(bounds, window.menuPanelWindowBounds())
             assertSame(preview, window.texture)
             assertSame(surface, display.surface)
             assertEquals(1, projection.displays.size)

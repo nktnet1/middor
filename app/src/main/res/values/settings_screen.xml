@@ -45,11 +45,11 @@
         Remapped mode. Off by default.</string>
     <string name="settings_tap_duration_info">Sets how long replayed taps are held. Other
         gestures keep their timing. Remapped mode only.</string>
-    <string name="settings_menu_position_info">Choose a fixed corner or Draggable. Tap the
-        menu icon to flip, rotate, or close the mirror. Flip and rotation changes from the
-        menu apply only to the current session. Tap the icon again to hide the menu. In
-        Draggable mode, press and drag the icon to move it. The last dragged position is
-        saved. Restart to apply a different position option.</string>
+    <string name="settings_menu_position_info">Draggable is the default. Press and drag the Middor
+        icon to move it, or choose a fixed corner to keep it in place. The last dragged position
+        is saved. Tap the icon to open or hide the menu. Flip and rotation changes apply
+        immediately without closing the menu and last only for the current session.
+        Restart to apply a different position option.</string>
     <string name="settings_remove_system_bars_info">Fits the mirror between the current system
         bars. Restart after changing this setting.</string>
     <string name="settings_start_delay_info">Delays the screen-sharing picker after Start or

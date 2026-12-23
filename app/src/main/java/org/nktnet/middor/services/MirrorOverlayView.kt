@@ -24,6 +24,7 @@ import android.view.WindowManager
 import android.view.WindowMetrics
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import androidx.core.view.isVisible
 import org.nktnet.middor.R
 import org.nktnet.middor.config.MenuPosition
@@ -88,7 +89,8 @@ internal class MirrorOverlayView(
             shape = GradientDrawable.OVAL
             setColor(Color.argb(224, 37, 37, 37))
         }
-        setImageResource(R.drawable.more_vert_24px)
+        setImageResource(R.drawable.monochrome_icon)
+        scaleType = ImageView.ScaleType.FIT_CENTER
         setColorFilter(Color.WHITE)
     }
     val menuPanel = MirrorMenuView(context, ::onMenuTouch, ::selectMenuAction)
@@ -374,19 +376,19 @@ internal class MirrorOverlayView(
 
     private fun selectMenuAction(action: MenuTarget) {
         if (!controlsVisible() || !menuPanelReady()) return
-        resetMenu()
         when (action) {
-            MenuTarget.FLIP -> {
-                flip = !flip
-                updatePreview()
+            MenuTarget.FLIP -> flip = !flip
+            MenuTarget.ROTATE -> rotate = !rotate
+            MenuTarget.CLOSE -> {
+                resetMenu()
+                onClose()
+                return
             }
-            MenuTarget.ROTATE -> {
-                rotate = !rotate
-                updatePreview()
-            }
-            MenuTarget.CLOSE -> onClose()
-            MenuTarget.BUTTON -> Unit
+            MenuTarget.BUTTON -> return
         }
+        cancelMenuTouch()
+        menuPanel.updateChecks(flip, rotate)
+        updatePreview()
     }
 
     private fun updatePreview() {

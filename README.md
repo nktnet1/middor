@@ -48,12 +48,13 @@ behaviour, and you can still lock your device manually.
 
 ## Floating menu
 
-Choose a fixed corner or **Draggable** under **Menu position** in Settings.
-Drag the icon to move it in Draggable mode. Its last dragged position is saved.
+**Draggable** is the default menu position, starting at the top right.
+Drag the floating Middor icon to move it. Its last dragged position is saved.
+Choose a fixed corner under **Menu position** in Settings to keep the icon in place.
 Tap the icon to open or hide the menu:
 
-- **Flip Horizontally** and **Rotate 180°**: change the current mirror session
-  without changing saved preferences.
+- **Flip Horizontally** and **Rotate 180°**: apply changes to the current mirror
+  session immediately, without closing the menu or changing saved preferences.
 - **Close mirror**: stop mirroring.
 
 ## Permissions

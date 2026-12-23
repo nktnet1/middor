@@ -34,8 +34,9 @@ class UserSettingsTest {
         assertNull(context.dataStore.data.first()[key])
         assertEquals(TouchMode.REMAPPED, UserSettings.touchMode.value)
         assertNull(context.dataStore.data.first()[modeKey])
-        assertEquals(MenuPosition.TOP_RIGHT, UserSettings.menuPosition.value)
-        assertEquals(MenuLocation.DEFAULT, UserSettings.menuLocation.value)
+        assertEquals(MenuPosition.DRAGGABLE, UserSettings.menuPosition.value)
+        assertEquals(MenuLocation(1f, 0f), UserSettings.menuLocation.value)
+        assertNull(context.dataStore.data.first()[positionKey])
         assertNull(context.dataStore.data.first()[xKey])
         assertNull(context.dataStore.data.first()[yKey])
 
@@ -76,20 +77,22 @@ class UserSettingsTest {
         }
         awaitKeepScreenOn(false)
         awaitTouchMode(TouchMode.REMAPPED)
-        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.TOP_RIGHT)
+        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.DRAGGABLE)
 
-        // The old close-button position key still restores a fixed corner.
-        context.dataStore.edit { it[positionKey] = "BOTTOM_LEFT" }
-        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.BOTTOM_LEFT)
+        // All previously saved fixed corners, including the old default, stay fixed.
+        for (corner in MenuPosition.entries.filter { it != MenuPosition.DRAGGABLE }) {
+            context.dataStore.edit { it[positionKey] = corner.name }
+            awaitMenuLocation(MenuLocation.DEFAULT, corner)
+        }
         context.dataStore.edit { it.remove(positionKey) }
-        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.TOP_RIGHT)
+        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.DRAGGABLE)
 
         // Clamp corrupted coordinates when loading an existing preference.
         context.dataStore.edit {
             it[xKey] = Float.NaN
             it[yKey] = 2f
         }
-        awaitMenuLocation(MenuLocation(1f, 1f), MenuPosition.TOP_RIGHT)
+        awaitMenuLocation(MenuLocation(1f, 1f), MenuPosition.DRAGGABLE)
 
         UserSettings.setKeepScreenOn(context, true)
         withTimeout(10_000L.milliseconds) { context.dataStore.data.first { it[key] == true } }
@@ -101,18 +104,23 @@ class UserSettingsTest {
         awaitTouchMode(TouchMode.BLOCKED)
         // Reset must not allow a leftover legacy preference to revive Blocked mode.
         context.dataStore.edit { it[legacyKey] = false }
+        UserSettings.setMenuPosition(context, MenuPosition.TOP_LEFT)
+        withTimeout(10_000L.milliseconds) {
+            context.dataStore.data.first { it[positionKey] == MenuPosition.TOP_LEFT.name }
+        }
+        awaitMenuLocation(MenuLocation(1f, 1f), MenuPosition.TOP_LEFT)
         UserSettings.setMenuLocation(context, MenuLocation(0.5f, 0.5f))
         UserSettings.resetSettings(context)
         withTimeout(10_000L.milliseconds) {
             context.dataStore.data.first {
                 it[key] == false && it[modeKey] == TouchMode.REMAPPED.name &&
-                    it[positionKey] == MenuPosition.TOP_RIGHT.name &&
+                    it[positionKey] == MenuPosition.DRAGGABLE.name &&
                     it[xKey] == MenuLocation.DEFAULT.x && it[yKey] == MenuLocation.DEFAULT.y
             }
         }
         awaitKeepScreenOn(false)
         awaitTouchMode(TouchMode.REMAPPED)
-        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.TOP_RIGHT)
+        awaitMenuLocation(MenuLocation.DEFAULT, MenuPosition.DRAGGABLE)
         assertNull(context.dataStore.data.first()[legacyKey])
     }
 

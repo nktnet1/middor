@@ -73,7 +73,7 @@ object UserSettings {
         const val START_DELAY_SECONDS = 0
         val TOUCH_MODE = TouchMode.REMAPPED
         const val TOUCH_FEEDBACK = false
-        val MENU_POSITION = MenuPosition.TOP_RIGHT
+        val MENU_POSITION = MenuPosition.DRAGGABLE
         const val TAP_DURATION = 40
     }
 

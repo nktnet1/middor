@@ -123,6 +123,9 @@ object MirrorUtils {
             view.width, view.height, crop.top, crop.bottom, crop.left, crop.right,
             flip, rotate, capture.width, capture.height
         ))
+        // TextureView applies its pending matrix during drawing. Redraw the texture
+        // itself even when a static captured app is not producing another frame.
+        texture.invalidate()
     }
 
     /** The same matrix renders the image and is inverted for touch mapping. */
