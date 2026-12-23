@@ -47,7 +47,9 @@
         gestures keep their timing. Remapped mode only.</string>
     <string name="settings_menu_position_info">Draggable is the default. Press and drag the Middor
         icon to move it, or choose a fixed corner to keep it in place. The last dragged position
-        is saved. Tap the icon to open or hide the menu. Flip and rotation changes apply
+        is saved. Tap the icon to open or hide the menu, or tap outside to dismiss it.
+        Outside touches keep the usual behaviour for the selected touch mode.
+        Flip and rotation changes apply
         immediately without closing the menu and last only for the current session.
         Restart to apply a different position option.</string>
     <string name="settings_remove_system_bars_info">Fits the mirror between the current system

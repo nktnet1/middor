@@ -168,6 +168,7 @@ class MirrorInputService : AccessibilityService() {
                 active = MirrorTouchSession(
                     recorder,
                     overlay::containsInput,
+                    overlay::dismissMenuOutside,
                     { fullScreenTarget(overlay.texture, visibleCaptureSize()) },
                     { checkNotNull(touchController).requestDelegating() },
                     { gesture, callback -> dispatchGesture(gesture, callback, handler) },

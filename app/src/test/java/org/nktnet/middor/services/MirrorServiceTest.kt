@@ -470,6 +470,22 @@ class MirrorServiceTest {
         touch(MotionEvent.ACTION_MOVE, restored, 20)
         touch(MotionEvent.ACTION_UP, closeRow, 50)
         assertFalse(shadowOf(service).isStoppedBySelf)
+        assertEquals(bounds, window.menuPanelWindowBounds())
+
+        // An outside gesture hides the menu but is still consumed in Blocked mode.
+        touch(MotionEvent.ACTION_DOWN, edge(right = true, bottom = false), 0)
+        assertNull(window.menuPanelWindowBounds())
+        touch(MotionEvent.ACTION_MOVE, closeRow, 20)
+        touch(MotionEvent.ACTION_UP, closeRow, 50)
+        assertNull(window.menuPanelWindowBounds())
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        assertSame(window, overlay())
+        assertSame(display, projection.displays.single())
+
+        touch(MotionEvent.ACTION_DOWN, restored, 0)
+        touch(MotionEvent.ACTION_UP, restored, 50)
+        layout(window.width, window.height)
+        assertEquals(bounds, window.menuPanelWindowBounds())
         touch(MotionEvent.ACTION_DOWN, closeRow, 0)
         touch(MotionEvent.ACTION_UP, closeRow, 50)
         assertTrue(shadowOf(service).isStoppedBySelf)

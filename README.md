@@ -51,7 +51,9 @@ behaviour, and you can still lock your device manually.
 **Draggable** is the default menu position, starting at the top right.
 Drag the floating Middor icon to move it. Its last dragged position is saved.
 Choose a fixed corner under **Menu position** in Settings to keep the icon in place.
-Tap the icon to open or hide the menu:
+Tap the icon to open or hide the menu, or tap outside to dismiss it.
+Outside touches keep the usual behaviour for the selected touch mode.
+Menu actions:
 
 - **Flip Horizontally** and **Rotate 180°**: apply changes to the current mirror
   session immediately, without closing the menu or changing saved preferences.

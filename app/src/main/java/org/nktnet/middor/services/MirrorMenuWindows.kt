@@ -45,8 +45,11 @@ internal class MirrorMenuWindows(
             detach()
             return
         }
-        button.update(bounds)
-        panel.update(overlay.menuPanelWindowBounds())
+        val panelBounds = overlay.menuPanelWindowBounds()
+        // Add the panel above the button. Only touches behind both windows then
+        // notify the button, leaving menu entries and button taps interactive.
+        button.update(bounds, watchOutsideTouch = panelBounds != null)
+        panel.update(panelBounds)
     }
 
     private fun detach() {
@@ -67,9 +70,10 @@ internal class MirrorMenuWindows(
 
     private inner class ControlWindow(private val view: View) {
         private var attachedBounds: Rect? = null
+        private var watchingOutsideTouch = false
 
         @SuppressLint("RtlHardcoded") // Both windows use physical display coordinates.
-        fun update(bounds: Rect?) {
+        fun update(bounds: Rect?, watchOutsideTouch: Boolean = false) {
             if (bounds == null) {
                 view.visibility = View.GONE
                 try {
@@ -78,10 +82,11 @@ internal class MirrorMenuWindows(
                     }
                 } finally {
                     attachedBounds = null
+                    watchingOutsideTouch = false
                 }
                 return
             }
-            if (bounds == attachedBounds) return
+            if (bounds == attachedBounds && watchOutsideTouch == watchingOutsideTouch) return
             val params = WindowManager.LayoutParams(
                 bounds.width(),
                 bounds.height(),
@@ -91,6 +96,7 @@ internal class MirrorMenuWindows(
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
+                if (watchOutsideTouch) flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                 // Do not enable split touch. All fingers in a gesture that starts on
                 // a control must stay with that control, not the underlying app.
                 gravity = Gravity.TOP or Gravity.LEFT
@@ -106,6 +112,7 @@ internal class MirrorMenuWindows(
                 windowManager.updateViewLayout(view, params)
             }
             attachedBounds = Rect(bounds)
+            watchingOutsideTouch = watchOutsideTouch
         }
     }
 }

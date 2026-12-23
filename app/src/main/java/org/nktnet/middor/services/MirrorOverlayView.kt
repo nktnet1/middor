@@ -72,6 +72,12 @@ internal class MirrorOverlayView(
     private var panelBounds: Rect? = null
     val menuButton: ImageButton = object : ImageButton(context) {
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                // The separate Pass-through window receives this notification without
+                // intercepting the gesture. Android may redact its coordinates.
+                dismissMenu()
+                return true
+            }
             if (handleMenuTouch(event) == MenuTarget.BUTTON) performClick()
             return true
         }
@@ -120,6 +126,9 @@ internal class MirrorOverlayView(
             // All pointers of a control gesture belong to the child that received DOWN.
             isMotionEventSplittingEnabled = false
             setOnTouchListener { view, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    dismissMenuOutside(event.rawX, event.rawY)
+                }
                 if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick()
                 true
             }
@@ -422,6 +431,10 @@ internal class MirrorOverlayView(
     }
 
     fun containsControl(rawX: Float, rawY: Float) = menuTargetAt(rawX, rawY) != null
+
+    fun dismissMenuOutside(rawX: Float, rawY: Float) {
+        if (panelBounds != null && !containsControl(rawX, rawY)) dismissMenu()
+    }
 
     private fun menuButtonScreenBounds(): Rect? {
         if (!isAttachedToWindow || menuAnchor.visibility != VISIBLE ||

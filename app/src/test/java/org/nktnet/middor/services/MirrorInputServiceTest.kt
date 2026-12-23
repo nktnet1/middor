@@ -40,6 +40,7 @@ import java.util.concurrent.Executor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -223,6 +224,51 @@ class MirrorInputServiceTest {
         service.hideMirror()
         assertTrue(windows.views.isEmpty())
         assertNull(touch.callback)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun passThroughOutsideTouchDismissesWithoutInterceptingOrReplaying() {
+        service.hideMirror()
+        setTouchExplorationEnabled(false)
+        val registrations = touch.registrations
+        val originalFlags = service.serviceInfo.flags
+        showMirror(TouchMode.PASSTHROUGH)
+        val button = assertMenuButtonWindowAt(160, 90)
+
+        fun tapButton() {
+            layoutControlWindow(button, checkNotNull(overlay.menuButtonWindowBounds()))
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                dispatchControlWindowEvent(button, MotionEvent.obtain(0, 50, action, 220f, 150f, 0))
+            }
+        }
+
+        tapButton()
+        val bounds = assertMenuPanelWindow()
+        tapPassThroughRow(MenuTarget.FLIP)
+        assertEquals(bounds, assertMenuPanelWindow())
+        assertMenuChecks(flipped = false, rotated = false)
+
+        // Android may redact the coordinates of an outside touch to (0, 0).
+        dispatchControlWindowEvent(button, MotionEvent.obtain(0, 0, MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0))
+        assertNull(overlay.menuPanelWindowBounds())
+        assertSame(button, assertMenuButtonWindowAt(160, 90))
+        assertEquals(View.GONE, overlay.menuPanel.visibility)
+
+        tapButton()
+        assertMenuPanelWindow()
+        assertMenuChecks(flipped = false, rotated = false)
+        tapButton()
+        assertNull(overlay.menuPanelWindowBounds())
+        assertSame(button, assertMenuButtonWindowAt(160, 90))
+        assertEquals(0, closeCount)
+        assertNull(touch.callback)
+        assertEquals(registrations, touch.registrations)
+        assertEquals(originalFlags, service.serviceInfo.flags)
+        assertEquals(0, touch.delegations)
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        val params = overlay.layoutParams as WindowManager.LayoutParams
+        assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
     }
 
     @Test
@@ -520,6 +566,7 @@ class MirrorInputServiceTest {
         assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL != 0)
         assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_SPLIT_TOUCH)
+        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
         assertEquals(service.getString(R.string.mirror_menu_description), button.contentDescription)
         return button
@@ -553,6 +600,10 @@ class MirrorInputServiceTest {
         assertEquals(0, params.fitInsetsTypes)
         assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_SPLIT_TOUCH)
+        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+        val buttonParams = overlay.menuButton.layoutParams as WindowManager.LayoutParams
+        assertTrue(buttonParams.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH != 0)
+        assertEquals(listOf(overlay, overlay.menuButton, panel), windows.views)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL != 0)
         assertTrue(params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
         assertTrue(Rect(0, 0, screenSize.width, screenSize.height).contains(bounds))
@@ -1177,6 +1228,7 @@ class MirrorInputServiceTest {
 
             fun assertReplayAt(x: Float, y: Float) {
                 tap(80f, 180f)
+                assertNull(overlay.menuPanelWindowBounds())
                 idle()
                 val replay = acknowledgeReplay()
                 val bounds = RectF()
@@ -1187,7 +1239,8 @@ class MirrorInputServiceTest {
             }
             assertReplayAt(80f, 180f)
 
-            assertEquals(menuBounds, overlay.menuPanelWindowBounds())
+            tap(220f, 150f)
+            assertEquals(menuBounds, layoutEmbeddedMenu())
             // No intervening layout or underlying app touch is needed to change another option.
             tap(menuBounds.exactCenterX(), menuRowY(menuBounds, MenuTarget.ROTATE))
             assertEquals(menuBounds, overlay.menuPanelWindowBounds())
@@ -1197,6 +1250,7 @@ class MirrorInputServiceTest {
             tap(menuBounds.exactCenterX(), menuRowY(menuBounds, MenuTarget.FLIP))
             assertMenuChecks(flipped = false, rotated = true)
             assertReplayAt(240f, 290f)
+            tap(220f, 150f)
             assertEquals(menuBounds, overlay.menuPanelWindowBounds())
             tap(220f, 150f)
             assertNull(overlay.menuPanelWindowBounds())
@@ -1212,6 +1266,59 @@ class MirrorInputServiceTest {
         showMirror()
         tap(220f, 150f)
         assertMenuChecks(flipped = true, rotated = false)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun remappedOutsideTouchDismissesWithoutChangingReplayOrReactingToSyntheticDown() {
+        texture.setTransform(MirrorUtils.imageTransform(
+            320, 470, 0, 0, 0, 0, flip = true, rotate = false
+        ))
+        // A queued gesture's synthetic DOWN must not dismiss a newly opened menu.
+        tap(80f, 50f)
+        tap(220f, 150f)
+        val menuBounds = layoutEmbeddedMenu()
+        idle()
+        finish(acknowledgeReplay())
+        assertEquals(menuBounds, overlay.menuPanelWindowBounds())
+
+        touchEvent(MotionEvent.ACTION_DOWN, 80f, 50f, 0)
+        assertNull(overlay.menuPanelWindowBounds())
+        touchEvent(MotionEvent.ACTION_MOVE, 100f, 80f, 20)
+        touchEvent(MotionEvent.ACTION_UP, 120f, 100f, 50)
+        idle()
+        val replay = acknowledgeReplay()
+        val bounds = RectF()
+        replay.description().getStroke(0).path.computeBounds(bounds, true)
+        assertEquals(200f, bounds.left, 0.01f)
+        assertEquals(50f, bounds.top, 0.01f)
+        assertEquals(240f, bounds.right, 0.01f)
+        assertEquals(100f, bounds.bottom, 0.01f)
+        finish(replay)
+        assertEquals(4, shadowOf(service).gesturesDispatched.size)
+        assertEquals(0, closeCount)
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun remappedOutsideSystemBarTouchDismissesAndStillDelegates() {
+        val status = WindowInsets.Type.statusBars()
+        displayInsets = WindowInsets.Builder()
+            .setInsets(status, Insets.of(0, 40, 0, 0))
+            .setVisible(status, true)
+            .build()
+        showMirror()
+        val button = checkNotNull(overlay.menuButtonWindowBounds())
+        tap(button.exactCenterX(), button.exactCenterY())
+        assertNotNull(overlay.menuPanelWindowBounds())
+        assertFalse(overlay.containsInput(80f, 20f))
+
+        tap(80f, 20f)
+        idle()
+        assertNull(overlay.menuPanelWindowBounds())
+        assertEquals(1, touch.delegations)
+        assertTrue(shadowOf(service).gesturesDispatched.isEmpty())
+        assertEquals(0, closeCount)
     }
 
     @Test
@@ -1267,12 +1374,15 @@ class MirrorInputServiceTest {
 
         // A touch that starts outside the controls remains an ordinary remapped gesture.
         tap(20f, 50f)
+        assertNull(overlay.menuPanelWindowBounds())
         idle()
         finish(acknowledgeReplay())
-        assertEquals(bounds, overlay.menuPanelWindowBounds())
+        assertNull(overlay.menuPanelWindowBounds())
         assertEquals(2, shadowOf(service).gesturesDispatched.size)
 
         // Dragging the icon while expanded hides the menu without selecting a row.
+        tap(220f, 150f)
+        assertEquals(bounds, layoutEmbeddedMenu())
         touchEvent(MotionEvent.ACTION_DOWN, 220f, 150f, 0)
         touchEvent(MotionEvent.ACTION_MOVE, 100f, 370f, 20)
         touchEvent(MotionEvent.ACTION_UP, 100f, 370f, 50)
