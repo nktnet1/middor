@@ -55,7 +55,7 @@ Tap the icon to open or hide the menu:
 
 - **Flip Horizontally** and **Rotate 180°**: apply changes to the current mirror
   session immediately, without closing the menu or changing saved preferences.
-- **Close mirror**: stop mirroring.
+- **Close**: stop mirroring.
 
 ## Permissions
 

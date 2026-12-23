@@ -13,7 +13,7 @@
     <string name="help_single_app_step">5. Ensure that &quot;Single App&quot; is selected, then tap Start. Avoid the &quot;Entire Screen&quot; option, as this will also capture the overlay.</string>
     <string name="help_select_app_step">6. Select the application you want to mirror. This will launch the application, create the overlay and post a notification.</string>
     <string name="help_exit_overlay_step">7. To exit, tap the floating Middor icon
-        on the overlay (initially top right) and choose Close mirror. Alternatively, pull down
+        on the overlay (initially top right) and choose Close. Alternatively, pull down
         the status bar and tap the notification.</string>
 
     <string name="help_overlay_note">1. In Remapped mode, taps, swipes and multitouch gestures
@@ -25,7 +25,7 @@
         mode. The floating Middor icon is draggable by default in all touch modes.
         Its last dragged position is saved. Choose a fixed corner to keep it in place.
         Tap the icon to open or hide the menu. Flip and rotation changes apply immediately
-        without closing the menu and last only for the current session. Choose Close mirror
+        without closing the menu and last only for the current session. Choose Close
         to stop mirroring. Restart the mirror after changing preferences in Settings.</string>
     <string name="help_remove_system_bars">2. Remove System Bars fits the mirror between the
         current system bars. The layout and matching crop follow device rotation while mirroring.</string>

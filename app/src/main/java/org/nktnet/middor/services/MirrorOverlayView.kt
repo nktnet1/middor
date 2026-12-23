@@ -9,7 +9,6 @@ import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.util.Log
 import android.util.Size
 import android.view.Gravity
@@ -85,10 +84,7 @@ internal class MirrorOverlayView(
         isClickable = true
         isFocusable = true
         contentDescription = context.getString(R.string.mirror_menu_description)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.argb(224, 37, 37, 37))
-        }
+        setBackgroundResource(R.drawable.mirror_menu_button_background)
         setImageResource(R.drawable.monochrome_icon)
         scaleType = ImageView.ScaleType.FIT_CENTER
         setColorFilter(Color.WHITE)

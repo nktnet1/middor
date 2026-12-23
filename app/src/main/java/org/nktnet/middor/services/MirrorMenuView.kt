@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -29,15 +30,18 @@ internal class MirrorMenuView(
         setText(R.string.settings_rotate_180_label)
     }
     private val close = TextView(context).apply {
-        setText(R.string.mirror_close_description)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.close_24px, 0)
-        compoundDrawableTintList = ColorStateList.valueOf(Color.WHITE)
+        setText(R.string.mirror_close_label)
+        contentDescription = context.getString(R.string.mirror_close_description)
     }
     private val rows = listOf(flip, rotate, close)
+    private val contentStartPadding = dp(16)
+    private val contentEndPadding = dp(8)
+    private val indicatorWidth: Int
 
     val desiredWidth: Int
-        get() = maxOf(dp(216), rows.maxOf {
-            ceil(it.paint.measureText(it.text.toString())).toInt() + dp(64)
+        get() = maxOf(dp(208), rows.maxOf {
+            ceil(it.paint.measureText(it.text.toString())).toInt() +
+                contentStartPadding + dp(8) + indicatorWidth + contentEndPadding
         })
 
     val rowHeight: Int
@@ -61,15 +65,21 @@ internal class MirrorMenuView(
                 row.checkMarkTintList = ColorStateList.valueOf(Color.WHITE)
             }
         }
-        // Match the theme's check mark slot instead of the close icon's intrinsic size.
+        // Keep the smaller close icon centred in the same slot as the check marks.
         val checkMark = flip.checkMarkDrawable
-        val closeIcon = close.compoundDrawablesRelative[2]
-        if (checkMark != null && closeIcon != null &&
-            checkMark.intrinsicWidth > 0 && checkMark.intrinsicHeight > 0
-        ) {
-            closeIcon.setBounds(0, 0, checkMark.intrinsicWidth, checkMark.intrinsicHeight)
-            close.setCompoundDrawablesRelative(null, null, closeIcon, null)
+        val closeIcon = checkNotNull(context.getDrawable(R.drawable.close_24px))
+        indicatorWidth = checkMark?.intrinsicWidth?.takeIf { it > 0 } ?: closeIcon.intrinsicWidth
+        val indicatorHeight = checkMark?.intrinsicHeight?.takeIf { it > 0 } ?: closeIcon.intrinsicHeight
+        val extraWidth = maxOf(0, indicatorWidth - closeIcon.intrinsicWidth)
+        val extraHeight = maxOf(0, indicatorHeight - closeIcon.intrinsicHeight)
+        val closeSlot = InsetDrawable(
+            closeIcon, extraWidth / 2, extraHeight / 2,
+            extraWidth - extraWidth / 2, extraHeight - extraHeight / 2
+        ).apply {
+            setBounds(0, 0, indicatorWidth, indicatorHeight)
         }
+        close.setCompoundDrawablesRelative(null, null, closeSlot, null)
+        close.compoundDrawableTintList = ColorStateList.valueOf(Color.rgb(255, 107, 107))
 
         val ripple = TypedValue()
         context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
@@ -77,7 +87,7 @@ internal class MirrorMenuView(
             row.setTextColor(Color.WHITE)
             row.textSize = 16f
             row.gravity = Gravity.CENTER_VERTICAL
-            row.setPaddingRelative(dp(16), 0, dp(16), 0)
+            row.setPaddingRelative(contentStartPadding, 0, contentEndPadding, 0)
             row.maxLines = 1
             row.ellipsize = TextUtils.TruncateAt.END
             if (ripple.resourceId != 0) row.setBackgroundResource(ripple.resourceId)

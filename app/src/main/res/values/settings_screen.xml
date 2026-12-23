@@ -68,6 +68,7 @@
     <string name="settings_touch_routing_error">Mirror controls stopped. Restart the mirror.</string>
     <string name="mirror_menu_description">Mirror menu</string>
     <string name="mirror_menu_hide_description">Hide mirror menu</string>
+    <string name="mirror_close_label">Close</string>
     <string name="mirror_close_description">Close mirror</string>
     <string name="settings_accessibility_permission_error">Enable Middor Touch in Accessibility
         settings.</string>

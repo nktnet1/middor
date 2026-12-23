@@ -2,12 +2,14 @@ package org.nktnet.middor.services
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
@@ -498,6 +500,9 @@ class MirrorServiceTest {
             assertControlsReady(window)
             assertEquals(R.drawable.monochrome_icon, shadowOf(window.menuButton.drawable).createdFromResId)
             assertEquals(ImageView.ScaleType.FIT_CENTER, window.menuButton.scaleType)
+            val buttonBackground = window.menuButton.background as GradientDrawable
+            assertEquals(GradientDrawable.OVAL, buttonBackground.shape)
+            assertEquals(Color.rgb(42, 150, 176), buttonBackground.color?.defaultColor)
             assertTrue(window.menuButton.performClick())
             layout(window.width, window.height)
             val bounds = checkNotNull(window.menuPanelWindowBounds())
