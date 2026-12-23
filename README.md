@@ -44,6 +44,8 @@ See the [LICENSE](./LICENSE) file for details.
 
 ## Screenshots
 
+To recapture the latest screenshots, see the [screenshot update script](./scripts/README.md).
+
 <div align="center">
   <img src="./metadata/en-US/images/phoneScreenshots/001.landing-screen.png" width="275px" alt="Phone Screenshot 1" />&nbsp;
   <img src="./metadata/en-US/images/phoneScreenshots/002.landing-screen-start.png" width="275px" alt="Phone Screenshot 2"/>&nbsp;
