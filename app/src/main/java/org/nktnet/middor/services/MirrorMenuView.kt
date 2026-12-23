@@ -83,7 +83,7 @@ internal class MirrorMenuView(
 
         val ripple = TypedValue()
         context.theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-        for ((index, row) in rows.withIndex()) {
+        for ([index, row] in rows.withIndex()) {
             row.setTextColor(Color.WHITE)
             row.textSize = 16f
             row.gravity = Gravity.CENTER_VERTICAL

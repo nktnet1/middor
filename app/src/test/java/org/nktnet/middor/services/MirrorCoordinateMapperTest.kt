@@ -137,7 +137,7 @@ class MirrorCoordinateMapperTest {
         val size = Size(400, 800)
         MirrorUtils.updatePreview(texture, size, size, Insets.NONE, flip = false, rotate = false)
         val view = shadowOf(texture)
-        for ((flip, rotate) in listOf(true to false, true to true, false to true, false to false)) {
+        for ([flip, rotate] in listOf(true to false, true to true, false to true, false to false)) {
             // Keep the viewport and captured content unchanged. Applying a different matrix
             // must invalidate the TextureView itself, not just its parent.
             view.clearWasInvalidated()
