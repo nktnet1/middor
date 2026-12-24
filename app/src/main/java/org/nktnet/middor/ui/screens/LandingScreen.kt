@@ -1,8 +1,6 @@
 package org.nktnet.middor.ui.screens
 
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,12 +24,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,30 +36,39 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
 import org.nktnet.middor.R
 import org.nktnet.middor.config.Screen
+import org.nktnet.middor.config.SettingsLoadState
 import org.nktnet.middor.config.UserSettings
-import org.nktnet.middor.managers.ScreenCaptureManager
+import org.nktnet.middor.managers.MirrorStartController
 import org.nktnet.middor.managers.ToastManager
 import org.nktnet.middor.services.MirrorInputService
-import org.nktnet.middor.states.SystemState
 import org.nktnet.middor.ui.ThemeDropdownIcon
 import org.nktnet.middor.ui.components.Android14Qpr2Note
 import org.nktnet.middor.ui.components.AppLogo
 
 @Composable
-fun LandingScreen(
+internal fun LandingScreen(
     navController: NavController,
-    screenCaptureManager: ScreenCaptureManager,
+    startController: MirrorStartController,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    var delaySeconds by remember { mutableIntStateOf(-1) }
-    val handler = remember { Handler(Looper.getMainLooper()) }
-    var countdownRunnable by remember { mutableStateOf<Runnable?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val delaySeconds = startController.delaySeconds
+    val settingsReady = UserSettings.loadState.value == SettingsLoadState.READY
+
+    DisposableEffect(lifecycleOwner, startController) {
+        startController.attach(lifecycleOwner)
+        onDispose {
+            startController.detach(lifecycleOwner)
+        }
+    }
 
     fun startMirrorOverlay() {
+        if (!settingsReady || !startController.isResumed || startController.delaySeconds >= 0) return
         val mode = UserSettings.touchMode.value
         if (mode.requiresAccessibility && !MirrorInputService.isEnabled(context)) {
             ToastManager.show(
@@ -94,50 +97,16 @@ fun LandingScreen(
             return
         }
 
-        delaySeconds = UserSettings.startDelaySeconds.value
-
-        countdownRunnable = object : Runnable {
-            override fun run() {
-                // Off by one because we start with a postDelay
-                if (delaySeconds > 1) {
-                    handler.postDelayed(this, 1000L)
-                    delaySeconds--
-                } else {
-                    screenCaptureManager.requestCapture()
-                    handler.postDelayed(
-                        {
-                            delaySeconds = -1
-                        },
-                        500L
-                    )
-                }
-            }
-        }
-        countdownRunnable?.let {
-            if (delaySeconds > 0) {
-                handler.postDelayed(it, 1000L)
-            } else {
-                handler.post(it)
-            }
-        }
-    }
-
-    fun cancelMirrorOverlay() {
-        countdownRunnable?.let { handler.removeCallbacks(it) }
-        countdownRunnable = null
-        delaySeconds = -1
+        startController.start(UserSettings.startDelaySeconds.value)
     }
 
     fun navigateWithCancel(route: String) {
-        cancelMirrorOverlay()
+        startController.stop()
         navController.navigate(route)
     }
 
-    LaunchedEffect(Unit) {
-        if (UserSettings.startOnLaunch.value && !SystemState.hasStartedOnLaunch) {
-            startMirrorOverlay()
-        }
-        SystemState.hasStartedOnLaunch = true
+    LaunchedEffect(settingsReady, startController.isResumed, startController.automaticStartPending) {
+        startController.attemptAutomaticStart(settingsReady, UserSettings.startOnLaunch.value, ::startMirrorOverlay)
     }
 
     Box(
@@ -203,10 +172,11 @@ fun LandingScreen(
             AppLogo()
             Spacer(Modifier.height(24.dp))
             Button(
-                enabled = delaySeconds != 0,
+                enabled = settingsReady && startController.isResumed && delaySeconds != 0,
                 onClick = {
-                    if (delaySeconds > 0) {
-                        cancelMirrorOverlay()
+                    startController.consumeAutomaticStart()
+                    if (startController.delaySeconds > 0) {
+                        startController.cancel()
                     } else {
                         startMirrorOverlay()
                     }

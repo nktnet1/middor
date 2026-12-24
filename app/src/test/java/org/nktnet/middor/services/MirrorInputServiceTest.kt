@@ -227,6 +227,30 @@ class MirrorInputServiceTest {
     }
 
     @Test
+    @Config(sdk = [34, 36], qualifiers = "xxxhdpi")
+    fun highDensityMenuRetainsAReachableTouchTargetInBothAccessibilityModes() {
+        val minimum = (48 * service.resources.displayMetrics.density + 0.5f).toInt()
+        assertTrue(minimum > 120)
+        setScreenSize(1440, 2560)
+        for (mode in listOf(TouchMode.REMAPPED, TouchMode.PASSTHROUGH)) {
+            service.hideMirror()
+            setTouchExplorationEnabled(mode == TouchMode.REMAPPED)
+            showMirror(mode)
+            layoutOverlay(width = 1440, height = 2560)
+            overlay.viewTreeObserver.dispatchOnPreDraw()
+            val bounds = checkNotNull(overlay.menuButtonWindowBounds())
+            assertEquals(minimum, bounds.width())
+            assertEquals(minimum, bounds.height())
+            assertTrue(Rect(0, 0, 1440, 2560).contains(bounds))
+            if (mode == TouchMode.PASSTHROUGH) {
+                val params = overlay.menuButton.layoutParams as WindowManager.LayoutParams
+                assertEquals(minimum, params.width)
+                assertEquals(minimum, params.height)
+            }
+        }
+    }
+
+    @Test
     @Config(sdk = [34, 36])
     fun passThroughOutsideTouchDismissesWithoutInterceptingOrReplaying() {
         service.hideMirror()

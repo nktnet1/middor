@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -25,9 +26,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import org.nktnet.middor.R
+import kotlin.math.roundToInt
+
+internal class IntSettingRange(min: Int, max: Int) {
+    val minimum = min.coerceAtLeast(0)
+    val maximum = max.coerceAtLeast(minimum + 1)
+    // Material Slider counts only the stops between the two endpoints.
+    val integerSteps = maximum - minimum - 1
+
+    fun parse(text: String): Int? = text.toIntOrNull()?.takeIf { it in minimum..maximum }
+
+    fun sliderValue(value: Float): Int = value.roundToInt().coerceIn(minimum, maximum)
+}
 
 @Composable
 fun IntSetting(
@@ -35,14 +49,16 @@ fun IntSetting(
     value: Int,
     min: Int = 0,
     max: Int,
-    steps: Int = 1,
+    discrete: Boolean = true,
     info: String,
     enabled: Boolean = true,
     onValueChange: (Int) -> Unit
 ) {
     var showDialog by remember(enabled) { mutableStateOf(false) }
-    val safeMin = min.coerceAtLeast(0)
-    val safeMax = max.coerceAtLeast(safeMin + 1)
+    val range = remember(min, max) { IntSettingRange(min, max) }
+    val safeMin = range.minimum
+    val safeMax = range.maximum
+    val steps = if (discrete) range.integerSteps else 0
 
     var draftValue by remember { mutableIntStateOf(value.coerceIn(safeMin, safeMax)) }
     var textValue by remember { mutableStateOf(draftValue.toString()) }
@@ -75,6 +91,7 @@ fun IntSetting(
     }
 
     if (showDialog && enabled) {
+        val validValue = range.parse(textValue)
         val sliderState = remember(safeMin, safeMax, steps) {
             SliderState(
                 steps = steps,
@@ -100,19 +117,27 @@ fun IntSetting(
                     onValueChange = { newText ->
                         if (newText.isEmpty() || newText.matches(Regex("\\d+"))) {
                             textValue = newText
-                            newText.toIntOrNull()?.let {
-                                draftValue = it.coerceIn(safeMin, safeMax)
+                            range.parse(newText)?.let {
+                                draftValue = it
                                 sliderState.value = draftValue.toFloat()
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = validValue == null,
+                    supportingText = if (validValue == null) {
+                        {
+                            Text(stringResource(R.string.settings_value_range, safeMin, safeMax))
+                        }
+                    } else null
                 )
                 Spacer(Modifier.height(16.dp))
                 Slider(
                     state = sliderState,
                     onValueChange = {
-                        draftValue = it.toInt().coerceIn(safeMin, safeMax)
+                        draftValue = range.sliderValue(it)
                         sliderState.value = draftValue.toFloat()
                         textValue = draftValue.toString()
                     },
@@ -134,9 +159,12 @@ fun IntSetting(
                         Text(stringResource(R.string.dialog_cancel))
                     }
                     TextButton(
+                        enabled = validValue != null,
                         onClick = {
-                            onValueChange(draftValue)
-                            showDialog = false
+                            range.parse(textValue)?.let {
+                                onValueChange(it)
+                                showDialog = false
+                            }
                         }
                     ) {
                         Text(stringResource(R.string.dialog_confirm))

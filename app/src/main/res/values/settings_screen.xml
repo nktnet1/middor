@@ -4,6 +4,9 @@
     <string name="settings_app_info">App Info</string>
     <string name="settings_preferences_title">Preferences</string>
     <string name="settings_permissions_title">Permissions</string>
+    <string name="settings_load_error">Middor could not load your preferences.</string>
+    <string name="settings_load_retry">Retry</string>
+    <string name="settings_save_error">Middor could not save your preferences.</string>
     <string name="settings_theme_label">Theme</string>
     <string name="settings_start_on_launch_label">Start on Launch</string>
     <string name="settings_keep_screen_on_label">Keep screen on</string>
@@ -12,6 +15,7 @@
     <string name="settings_remove_system_bars">Remove System Bars</string>
     <string name="settings_start_delay_seconds_label">Start Delay (seconds)</string>
     <string name="settings_start_delay_seconds_value">%1$d</string>
+    <string name="settings_value_range">Enter a value from %1$d to %2$d.</string>
     <string name="settings_overlay_permission_label">Overlay</string>
     <string name="settings_accessibility_permission_label">Accessibility</string>
     <string name="settings_touch_mode_label">Touch mode</string>
@@ -55,7 +59,8 @@
     <string name="settings_remove_system_bars_info">Fits the mirror between the current system
         bars. Restart after changing this setting.</string>
     <string name="settings_start_delay_info">Delays the screen-sharing picker after Start or
-        Start on Launch.</string>
+        Start on Launch. Tap the countdown to cancel it. Leaving the landing screen also cancels
+        a pending start.</string>
     <string name="settings_corner_top_right">Top right</string>
     <string name="settings_corner_top_left">Top left</string>
     <string name="settings_corner_bottom_right">Bottom right</string>

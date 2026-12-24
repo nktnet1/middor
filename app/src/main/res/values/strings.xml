@@ -8,8 +8,8 @@
 
     <string name="button_start_mirror_display">Start Mirror Display Overlay</string>
     <plurals name="button_starting_in_seconds">
-        <item quantity="one">Starting in %d second…</item>
-        <item quantity="other">Starting in %d seconds…</item>
+        <item quantity="one">Cancel start (%d second left)</item>
+        <item quantity="other">Cancel start (%d seconds left)</item>
     </plurals>
     <string name="button_starting_now">Starting now…</string>
     <string name="mirror_capture_error">Middor could not show the shared app. Try starting the mirror again.</string>

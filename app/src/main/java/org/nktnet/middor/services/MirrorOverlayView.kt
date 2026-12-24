@@ -48,7 +48,8 @@ internal class MirrorOverlayView(
         val systemBars: Insets,
         val reserved: Insets,
         val safe: Insets,
-        val captureExclusions: List<Insets>
+        val captureExclusions: List<Insets>,
+        val menuButtonSize: Int
     )
 
     var texture = createPreview()
@@ -113,7 +114,7 @@ internal class MirrorOverlayView(
         setBackgroundColor(Color.BLACK)
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(feedback, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(menuAnchor, LayoutParams(MENU_SIZE, MENU_SIZE, menuPosition.gravity).apply {
+        addView(menuAnchor, LayoutParams(menuButtonSize, menuButtonSize, menuPosition.gravity).apply {
             if (!menuControl.draggable) {
                 setMargins(MENU_MARGIN, minimumTopMargin, MENU_MARGIN, MENU_MARGIN)
             }
@@ -137,6 +138,11 @@ internal class MirrorOverlayView(
 
     private val minimumTopMargin: Int
         get() = if (removeSystemBars) MENU_MARGIN else 90
+
+    // Keep the previous visual size unless it would make the only floating control
+    // smaller than a 48dp touch target on a high-density display.
+    private val menuButtonSize: Int
+        get() = maxOf(MENU_SIZE, (MIN_MENU_SIZE_DP * resources.displayMetrics.density + 0.5f).toInt())
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -217,7 +223,8 @@ internal class MirrorOverlayView(
                 insets.getInsets(WindowInsets.Type.statusBars()),
                 insets.getInsets(WindowInsets.Type.displayCutout()),
                 insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
-            )
+            ),
+            menuButtonSize
         )
         val changed = layout != displayLayout
         displayLayout = layout
@@ -267,7 +274,7 @@ internal class MirrorOverlayView(
     private fun positionMenu(layout: DisplayLayout, padding: Insets) {
         val area = MenuButtonArea.within(
             windowBounds, layout.bounds, layout.safe, padding,
-            MENU_SIZE, MENU_MARGIN, minimumTopMargin
+            layout.menuButtonSize, MENU_MARGIN, minimumTopMargin
         )
         menuControl.updateArea(area)
         menuAnchor.visibility = if (area == null) INVISIBLE else VISIBLE
@@ -484,6 +491,7 @@ internal class MirrorOverlayView(
     companion object {
         private const val TAG = "MirrorOverlay"
         private const val MENU_SIZE = 120
+        private const val MIN_MENU_SIZE_DP = 48
         private const val MENU_MARGIN = 40
 
         fun layoutParams(type: Int) = WindowManager.LayoutParams(

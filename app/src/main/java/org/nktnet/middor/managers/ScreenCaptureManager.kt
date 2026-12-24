@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
 import org.nktnet.middor.R
 import org.nktnet.middor.config.UserSettings
 import org.nktnet.middor.services.MirrorInputService
@@ -37,6 +38,7 @@ class ScreenCaptureManager(
         }
 
     fun requestCapture() {
+        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val mode = UserSettings.touchMode.value
         if (mode.requiresAccessibility && MirrorInputService.connected == null) {
             ToastManager.show(

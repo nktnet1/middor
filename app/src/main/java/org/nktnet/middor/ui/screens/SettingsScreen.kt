@@ -333,7 +333,7 @@ fun SettingsScreen(navController: NavController) {
                 value = UserSettings.tapDuration.value,
                 min = 16,
                 max = 200,
-                steps = 0,
+                discrete = false,
                 info = stringResource(R.string.settings_tap_duration_info),
                 enabled = remapped,
                 onValueChange = { UserSettings.setTapDuration(context, it) }
@@ -352,7 +352,6 @@ fun SettingsScreen(navController: NavController) {
                 onValueChange = { UserSettings.setStartDelay(context, it) },
                 min = 0,
                 max = 60,
-                steps = 60,
                 info = stringResource(R.string.settings_start_delay_info),
             )
 

@@ -1,22 +1,33 @@
 package org.nktnet.middor.config
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.datastore.core.DataMigration
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.nktnet.middor.R
+import org.nktnet.middor.managers.ToastManager
 
 private val TOUCH_MODE_KEY = stringPreferencesKey("user_settings.touch_mode")
 private val LEGACY_TOUCH_CONTROLS_KEY = booleanPreferencesKey("user_settings.touch_controls")
@@ -45,6 +56,10 @@ internal val Context.dataStore by preferencesDataStore(
     name = "user_settings",
     produceMigrations = { listOf(TouchModeMigration) }
 )
+
+internal enum class SettingsLoadState {
+    LOADING, READY, FAILED
+}
 
 object UserSettings {
     private object Keys {
@@ -92,28 +107,76 @@ object UserSettings {
         mutableStateOf(MenuLocation.DEFAULT)
     val tapDuration: MutableState<Int> = mutableIntStateOf(Defaults.TAP_DURATION)
 
-    fun setTheme(context: Context, theme: ThemeOption) {
-        currentTheme.value = theme
-        CoroutineScope(Dispatchers.IO).launch {
-            context.dataStore.edit { prefs ->
-                prefs[Keys.THEME_KEY] = theme.name
+    private val mutableLoadState = mutableStateOf(SettingsLoadState.LOADING)
+    internal val loadState: State<SettingsLoadState> = mutableLoadState
+
+    private const val TAG = "UserSettings"
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+    private var loadJob: Job? = null
+    private var requestedRevision = 0L
+    private var completedRevision = 0L
+
+    private data class Write(
+        val context: Context,
+        val revision: Long,
+        val transform: (MutablePreferences) -> Unit
+    )
+
+    private val writes = Channel<Write>(Channel.UNLIMITED)
+
+    init {
+        // One writer preserves the order of user actions, including Reset immediately
+        // after edits. Only the application context lives beyond an Activity recreation.
+        scope.launch {
+            for (write in writes) {
+                val store = write.context.dataStore
+                val committed = try {
+                    store.edit { write.transform(it) }
+                } catch (e: IOException) {
+                    Log.e(TAG, "Unable to save preferences", e)
+                    ToastManager.show(write.context, write.context.getString(R.string.settings_save_error))
+                    try {
+                        store.data.first()
+                    } catch (readError: IOException) {
+                        Log.e(TAG, "Unable to restore saved preferences", readError)
+                        null
+                    }
+                }
+                synchronized(lock) {
+                    completedRevision = write.revision
+                    // An older disk update must not undo a newer optimistic UI edit.
+                    if (completedRevision == requestedRevision && loadJob?.isActive == true &&
+                        committed != null
+                    ) {
+                        publish(committed)
+                    }
+                }
             }
         }
     }
+
+    private fun write(
+        context: Context,
+        updateState: () -> Unit,
+        transform: (MutablePreferences) -> Unit
+    ) {
+        synchronized(lock) {
+            Snapshot.withMutableSnapshot(updateState)
+            check(writes.trySend(Write(context.applicationContext, ++requestedRevision, transform)).isSuccess)
+        }
+    }
+
+    fun setTheme(context: Context, theme: ThemeOption) = write(
+        context, { currentTheme.value = theme }
+    ) { it[Keys.THEME_KEY] = theme.name }
 
     private fun <T> setPreference(
         context: Context,
         key: Preferences.Key<T>,
         state: MutableState<T>,
         value: T
-    ) {
-        state.value = value
-        CoroutineScope(Dispatchers.IO).launch {
-            context.dataStore.edit { prefs ->
-                prefs[key] = value
-            }
-        }
-    }
+    ) = write(context, { state.value = value }) { it[key] = value }
 
     fun setStartOnLaunch(context: Context, value: Boolean) =
         setPreference(context, Keys.START_ON_LAUNCH_KEY, startOnLaunch, value)
@@ -130,95 +193,117 @@ object UserSettings {
     fun setRemoveSystemBars(context: Context, value: Boolean) =
         setPreference(context, Keys.REMOVE_SYSTEM_BARS_KEY, removeSystemBars, value)
 
-    fun setStartDelay(context: Context, delayMs: Int) =
+    fun setStartDelay(context: Context, seconds: Int) =
         setPreference(
             context,
             Keys.START_DELAY_SECONDS_KEY,
             startDelaySeconds,
-            delayMs
+            seconds.coerceIn(0, 60)
         )
 
-    fun setTouchMode(context: Context, mode: TouchMode) {
-        touchMode.value = mode
-        CoroutineScope(Dispatchers.IO).launch {
-            context.dataStore.edit { prefs ->
-                prefs[TOUCH_MODE_KEY] = mode.name
-                prefs.remove(LEGACY_TOUCH_CONTROLS_KEY)
-            }
-        }
+    fun setTouchMode(context: Context, mode: TouchMode) = write(
+        context, { touchMode.value = mode }
+    ) { prefs ->
+        prefs[TOUCH_MODE_KEY] = mode.name
+        prefs.remove(LEGACY_TOUCH_CONTROLS_KEY)
     }
 
     fun setTouchFeedback(context: Context, value: Boolean) =
         setPreference(context, Keys.TOUCH_FEEDBACK_KEY, touchFeedback, value)
 
-    fun setMenuPosition(context: Context, value: MenuPosition) {
-        menuPosition.value = value
-        CoroutineScope(Dispatchers.IO).launch {
-            context.dataStore.edit { prefs ->
-                prefs[Keys.MENU_POSITION_KEY] = value.name
-            }
-        }
-    }
+    fun setMenuPosition(context: Context, value: MenuPosition) = write(
+        context, { menuPosition.value = value }
+    ) { it[Keys.MENU_POSITION_KEY] = value.name }
 
     internal fun setMenuLocation(context: Context, value: MenuLocation) {
         val location = value.clamped()
-        menuLocation.value = location
-        // Submit the two coordinates together and in the order that drags finish.
-        CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
-            context.dataStore.edit { prefs ->
-                prefs[Keys.MENU_X_KEY] = location.x
-                prefs[Keys.MENU_Y_KEY] = location.y
-            }
+        write(context, { menuLocation.value = location }) { prefs ->
+            prefs[Keys.MENU_X_KEY] = location.x
+            prefs[Keys.MENU_Y_KEY] = location.y
         }
     }
 
     fun setTapDuration(context: Context, value: Int) =
         setPreference(context, Keys.TAP_DURATION_KEY, tapDuration, value.coerceIn(16, 200))
 
-    fun resetSettings(context: Context) {
-        setTheme(context, Defaults.THEME)
-        setStartOnLaunch(context, Defaults.START_ON_LAUNCH)
-        setKeepScreenOn(context, Defaults.KEEP_SCREEN_ON)
-        setFlipHorizontally(context, Defaults.FLIP_HORIZONTALLY)
-        setRotate180(context, Defaults.ROTATE_180)
-        setRemoveSystemBars(context, Defaults.REMOVE_SYSTEM_BARS)
-        setStartDelay(context, Defaults.START_DELAY_SECONDS)
-        setTouchMode(context, Defaults.TOUCH_MODE)
-        setTouchFeedback(context, Defaults.TOUCH_FEEDBACK)
-        setMenuPosition(context, Defaults.MENU_POSITION)
-        setMenuLocation(context, MenuLocation.DEFAULT)
-        setTapDuration(context, Defaults.TAP_DURATION)
+    fun resetSettings(context: Context) = write(context, { applyValues(emptyPreferences()) }) { prefs ->
+        prefs[Keys.THEME_KEY] = Defaults.THEME.name
+        prefs[Keys.START_ON_LAUNCH_KEY] = Defaults.START_ON_LAUNCH
+        prefs[Keys.KEEP_SCREEN_ON_KEY] = Defaults.KEEP_SCREEN_ON
+        prefs[Keys.FLIP_DISPLAY_KEY] = Defaults.FLIP_HORIZONTALLY
+        prefs[Keys.UPSIDE_DOWN_KEY] = Defaults.ROTATE_180
+        prefs[Keys.REMOVE_SYSTEM_BARS_KEY] = Defaults.REMOVE_SYSTEM_BARS
+        prefs[Keys.START_DELAY_SECONDS_KEY] = Defaults.START_DELAY_SECONDS
+        prefs[TOUCH_MODE_KEY] = Defaults.TOUCH_MODE.name
+        prefs.remove(LEGACY_TOUCH_CONTROLS_KEY)
+        prefs[Keys.TOUCH_FEEDBACK_KEY] = Defaults.TOUCH_FEEDBACK
+        prefs[Keys.MENU_POSITION_KEY] = Defaults.MENU_POSITION.name
+        prefs[Keys.MENU_X_KEY] = MenuLocation.DEFAULT.x
+        prefs[Keys.MENU_Y_KEY] = MenuLocation.DEFAULT.y
+        prefs[Keys.TAP_DURATION_KEY] = Defaults.TAP_DURATION
     }
 
     fun init(context: Context) {
-        CoroutineScope(Dispatchers.IO).launch {
-            context.dataStore.data.collectLatest { prefs ->
-                currentTheme.value = ThemeOption.entries.find {
-                    it.name == prefs[Keys.THEME_KEY]
-                } ?: Defaults.THEME
-
-                startOnLaunch.value = prefs[Keys.START_ON_LAUNCH_KEY] ?: Defaults.START_ON_LAUNCH
-                keepScreenOn.value = prefs[Keys.KEEP_SCREEN_ON_KEY] ?: Defaults.KEEP_SCREEN_ON
-                flipHorizontally.value = prefs[Keys.FLIP_DISPLAY_KEY] ?: Defaults.FLIP_HORIZONTALLY
-                rotate180.value = prefs[Keys.UPSIDE_DOWN_KEY] ?: Defaults.ROTATE_180
-                removeSystemBars.value = prefs[Keys.REMOVE_SYSTEM_BARS_KEY]
-                    ?: Defaults.REMOVE_SYSTEM_BARS
-                startDelaySeconds.value = prefs[Keys.START_DELAY_SECONDS_KEY]
-                    ?: Defaults.START_DELAY_SECONDS
-                touchMode.value = TouchMode.entries.find {
-                    it.name == prefs[TOUCH_MODE_KEY]
-                } ?: Defaults.TOUCH_MODE
-                touchFeedback.value = prefs[Keys.TOUCH_FEEDBACK_KEY] ?: Defaults.TOUCH_FEEDBACK
-                menuPosition.value = MenuPosition.entries.find {
-                    it.name == prefs[Keys.MENU_POSITION_KEY]
-                } ?: Defaults.MENU_POSITION
-                menuLocation.value = MenuLocation(
-                    prefs[Keys.MENU_X_KEY] ?: MenuLocation.DEFAULT.x,
-                    prefs[Keys.MENU_Y_KEY] ?: MenuLocation.DEFAULT.y
-                ).clamped()
-                tapDuration.value = (prefs[Keys.TAP_DURATION_KEY] ?: Defaults.TAP_DURATION)
-                    .coerceIn(16, 200)
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            if (loadJob?.isActive == true) return
+            mutableLoadState.value = SettingsLoadState.LOADING
+            loadJob = scope.launch {
+                val store = appContext.dataStore
+                try {
+                    store.data.collectLatest {
+                        val revision = synchronized(lock) {
+                            if (requestedRevision != completedRevision) return@collectLatest
+                            requestedRevision
+                        }
+                        // A queued emission can describe an older write. Read the current
+                        // snapshot and discard it if another user action has intervened.
+                        val latest = store.data.first()
+                        synchronized(lock) {
+                            if (requestedRevision == revision && completedRevision == revision) {
+                                publish(latest)
+                            }
+                        }
+                    }
+                } catch (e: IOException) {
+                    Log.e(TAG, "Unable to load preferences", e)
+                    synchronized(lock) {
+                        loadJob = null
+                        mutableLoadState.value = SettingsLoadState.FAILED
+                    }
+                }
             }
         }
+    }
+
+    private fun publish(prefs: Preferences) = Snapshot.withMutableSnapshot {
+        applyValues(prefs)
+        // The launch flow may proceed only after the migrated preferences are visible.
+        mutableLoadState.value = SettingsLoadState.READY
+    }
+
+    private fun applyValues(prefs: Preferences) {
+        currentTheme.value = ThemeOption.entries.find {
+            it.name == prefs[Keys.THEME_KEY]
+        } ?: Defaults.THEME
+        startOnLaunch.value = prefs[Keys.START_ON_LAUNCH_KEY] ?: Defaults.START_ON_LAUNCH
+        keepScreenOn.value = prefs[Keys.KEEP_SCREEN_ON_KEY] ?: Defaults.KEEP_SCREEN_ON
+        flipHorizontally.value = prefs[Keys.FLIP_DISPLAY_KEY] ?: Defaults.FLIP_HORIZONTALLY
+        rotate180.value = prefs[Keys.UPSIDE_DOWN_KEY] ?: Defaults.ROTATE_180
+        removeSystemBars.value = prefs[Keys.REMOVE_SYSTEM_BARS_KEY] ?: Defaults.REMOVE_SYSTEM_BARS
+        startDelaySeconds.value = (prefs[Keys.START_DELAY_SECONDS_KEY] ?: Defaults.START_DELAY_SECONDS)
+            .coerceIn(0, 60)
+        touchMode.value = TouchMode.entries.find {
+            it.name == prefs[TOUCH_MODE_KEY]
+        } ?: Defaults.TOUCH_MODE
+        touchFeedback.value = prefs[Keys.TOUCH_FEEDBACK_KEY] ?: Defaults.TOUCH_FEEDBACK
+        menuPosition.value = MenuPosition.entries.find {
+            it.name == prefs[Keys.MENU_POSITION_KEY]
+        } ?: Defaults.MENU_POSITION
+        menuLocation.value = MenuLocation(
+            prefs[Keys.MENU_X_KEY] ?: MenuLocation.DEFAULT.x,
+            prefs[Keys.MENU_Y_KEY] ?: MenuLocation.DEFAULT.y
+        ).clamped()
+        tapDuration.value = (prefs[Keys.TAP_DURATION_KEY] ?: Defaults.TAP_DURATION).coerceIn(16, 200)
     }
 }
