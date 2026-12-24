@@ -3,6 +3,27 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val releaseSigningVariables = listOf("KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+val releaseSigningValues = releaseSigningVariables.associateWith {
+    providers.environmentVariable(it).orNull
+}
+val requireReleaseSigning = providers.gradleProperty("requireReleaseSigning").orNull == "true"
+val useEnvironmentReleaseSigning = requireReleaseSigning ||
+    (!providers.gradleProperty("android.injected.signing.store.file").isPresent &&
+        releaseSigningValues.values.any { !it.isNullOrBlank() })
+
+if (useEnvironmentReleaseSigning) {
+    val missing = releaseSigningVariables.filter { releaseSigningValues[it].isNullOrBlank() }
+    if (missing.isNotEmpty()) {
+        throw GradleException(
+            "Missing release signing environment variables: " + missing.joinToString(", ")
+        )
+    }
+    if (requireReleaseSigning && !file("keystore.jks").isFile) {
+        throw GradleException("Required release keystore not found at app/keystore.jks")
+    }
+}
+
 android {
     ndkVersion = "29.0.14206865"
     compileSdk {
@@ -45,11 +66,13 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = file("keystore.jks")
-            storePassword = System.getenv("KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("KEY_ALIAS")
-            keyPassword = System.getenv("KEY_PASSWORD")
+        if (useEnvironmentReleaseSigning) {
+            create("release") {
+                storeFile = file("keystore.jks")
+                storePassword = releaseSigningValues["KEYSTORE_PASSWORD"]
+                keyAlias = releaseSigningValues["KEY_ALIAS"]
+                keyPassword = releaseSigningValues["KEY_PASSWORD"]
+            }
         }
     }
 
@@ -61,7 +84,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("release")
+            if (useEnvironmentReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }
