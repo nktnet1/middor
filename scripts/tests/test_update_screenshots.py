@@ -73,7 +73,7 @@ class FakeDevice:
 
     def __init__(self, single_app=False, consent_button="Continue", modern=False,
                  preferences=ORIGINAL_PREFERENCES, overlay_mode="allow", emulator=True,
-                 uid_mode=None, stopwatch_running=False):
+                 uid_mode=None, stopwatch_running=False, middor_installed=True):
         self.scene = None
         self.single_app = single_app
         self.consent_button = consent_button
@@ -92,6 +92,7 @@ class FakeDevice:
         self.uid_mode = uid_mode
         self.emulator = emulator
         self.stopwatch_running = stopwatch_running
+        self.middor_installed = middor_installed
         self.overlay_changes = []
         self.projection = update.PACKAGE
         self.log = "Preview frame ready after 200ms\nPreview visible=true type=2038"
@@ -105,6 +106,9 @@ class FakeDevice:
     @property
     def preferences(self):
         return self.private_files.get(update.PREFERENCES_FILE)
+
+    def current_user(self):
+        return "0"
 
     def run_as(self, *args, input_data=None):
         cmd = args[0]
@@ -153,19 +157,21 @@ class FakeDevice:
             return "1"
         if args == ("pm", "list", "packages"):
             return f"package:{self.clock}"
+        if args == ("pm", "list", "packages", "--user", "0", update.PACKAGE):
+            return f"package:{update.PACKAGE}" if self.middor_installed else ""
         if args == ("pidof", update.PACKAGE):
             return "1234"
         if args == ("dumpsys", "media_projection"):
             return self.projection
         if args == ("dumpsys", "activity", "activities"):
             return f"topResumedActivity=ActivityRecord{{ u0 {self.clock}/.DeskClock}}"
-        if args == ("appops", "get", "--user", "current", update.PACKAGE, update.OVERLAY_OP):
+        if args == ("appops", "get", "--user", "0", update.PACKAGE, update.OVERLAY_OP):
             uid = f"Uid mode: {update.OVERLAY_OP}: {self.uid_mode}\n" if self.uid_mode else ""
             mode = (f"{update.OVERLAY_OP}: {self.overlay_mode}; time=+1s"
                     if self.overlay_mode else "No operations.\nDefault mode: default")
             return uid + mode
         if args[:2] == ("appops", "set"):
-            if args[2:-1] != ("--user", "current", update.PACKAGE, update.OVERLAY_OP):
+            if args[2:-1] != ("--user", "0", update.PACKAGE, update.OVERLAY_OP):
                 raise AssertionError(f"Unexpected app-op modification: {args}")
             if not self.emulator:
                 raise AssertionError("The script must not change permissions on a physical device")
@@ -177,6 +183,7 @@ class FakeDevice:
     def run(self, *args, **kwargs):
         if args[:1] == ("install",):
             self.installs.append((args, kwargs))
+            self.middor_installed = True
             return b"Success"
         if args[:1] == ("logcat",):
             return self.log.encode()
@@ -333,24 +340,39 @@ class ScreenshotTests(unittest.TestCase):
             )
 
     def test_private_binary_write_uses_current_user_and_raw_adb_shell(self):
-        results = [b"10\n", b"", CAPTURE_PROFILE]
+        results = [b"10\n", b"", b"10\n", CAPTURE_PROFILE]
         with patch.object(update.subprocess, "run", side_effect=[
             subprocess.CompletedProcess([], 0, stdout=result, stderr=b"") for result in results
         ]) as run:
             device = update.Device("adb", "emulator-5554")
             device.run_as("sh", "-c", "cat > 'file with spaces'", input_data=CAPTURE_PROFILE)
             self.assertEqual(device.run_as("cat", "file with spaces"), CAPTURE_PROFILE)
-        self.assertEqual(run.call_args_list[0].args[0], [
+        user_command = [
             "adb", "-s", "emulator-5554", "shell", "am", "get-current-user",
-        ])
-        for actual, expected in zip(run.call_args_list[1:], (
+        ]
+        self.assertEqual(run.call_args_list[0].args[0], user_command)
+        self.assertEqual(run.call_args_list[2].args[0], user_command)
+        for actual, expected in zip(run.call_args_list[1::2], (
             ["sh", "-c", "cat > 'file with spaces'"], ["cat", "file with spaces"],
         )):
             command = actual.args[0]
             self.assertEqual(command[:-1], ["adb", "-s", "emulator-5554", "shell", "-T", "-e", "none"])
             self.assertEqual(shlex.split(command[-1]), ["run-as", update.PACKAGE, "--user", "10", *expected])
         self.assertEqual(run.call_args_list[1].kwargs["input"], CAPTURE_PROFILE)
-        self.assertNotIn("input", run.call_args_list[2].kwargs)
+        self.assertNotIn("input", run.call_args_list[3].kwargs)
+
+    def test_private_writes_and_force_stop_refuse_a_changed_android_user(self):
+        device = update.Device("adb", "emulator-5554")
+        with patch.object(device, "shell", side_effect=["10", "11", "11"]) as shell:
+            self.assertEqual(device.current_user(), "10")
+            with patch.object(device, "run") as run:
+                with self.assertRaisesRegex(update.CaptureError, "Android user changed"):
+                    device.run_as("rm", "-f", update.PREFERENCES_FILE)
+                run.assert_not_called()
+            with self.assertRaisesRegex(update.CaptureError, "Android user changed"):
+                device.stop_middor()
+        self.assertEqual(shell.call_count, 3)
+        self.assertTrue(all(call.args == ("am", "get-current-user") for call in shell.call_args_list))
 
     def test_capture_profile_matches_androidx_preference_map(self):
         self.assertEqual(update.encode_preferences(update.CAPTURE_PREFERENCES), CAPTURE_PROFILE)
@@ -604,6 +626,8 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(device.private_files[update.BACKUP_FILE], ORIGINAL_PREFERENCES)
         self.assertEqual(device.preferences, CAPTURE_PROFILE)
         self.assertEqual(device.overlay_changes, [])
+        self.assertFalse(device.stopped)
+        self.assertFalse(device.cleaned)
         self.assertTrue(update.restore_capture_setup(device))
         self.assertEqual(device.overlay_mode, "default")
         self.assert_preferences_restored(device)
@@ -734,6 +758,94 @@ class ScreenshotTests(unittest.TestCase):
                 self.assert_preferences_restored(device)
                 self.assertEqual(device.overlay_mode, "default")
                 self.assertFalse(list(self.root.glob(".middor-screenshots-*")))
+
+    def test_capture_rejects_unfinished_backup_in_both_modes(self):
+        for flags in ([], ["--guided"]):
+            for stage in ("before_build", "during_build", "during_install"):
+                with self.subTest(flags=flags, stage=stage):
+                    device = FakeDevice(overlay_mode="allow")
+
+                    def pending_backup():
+                        device.private_dirs.add(update.BACKUP_DIR)
+                        device.private_files[update.BACKUP_FILE] = ORIGINAL_PREFERENCES
+                        device.private_files[update.PREFERENCES_FILE] = CAPTURE_PROFILE
+                        device.private_files[update.BACKUP_APP_OP] = b"default"
+
+                    def build_apk(*args, **kwargs):
+                        if stage == "during_build":
+                            pending_backup()
+
+                    run_adb_command = device.run
+
+                    def run(*args, **kwargs):
+                        result = run_adb_command(*args, **kwargs)
+                        if args[:1] == ("install",) and stage == "during_install":
+                            pending_backup()
+                        return result
+
+                    if stage == "before_build":
+                        pending_backup()
+
+                    with (
+                        patch.object(update.sys, "argv", ["update-screenshots.py", *flags]),
+                        patch.object(update, "adb_path", return_value="adb"),
+                        patch.object(update, "run_adb", return_value=b"List of devices attached\nemulator-5554\tdevice\n"),
+                        patch.object(update, "Device", return_value=device),
+                        patch.object(update.subprocess, "run", side_effect=build_apk) as build,
+                        patch.object(device, "run", side_effect=run),
+                        patch.object(update, "ROOT", self.root),
+                        patch.object(update, "OUTPUT", self.output),
+                        patch.object(update, "APK", self.root / "app-debug.apk"),
+                    ):
+                        self.assertEqual(update.main(), 1)
+                        self.assertEqual(build.call_count, int(stage != "before_build"))
+                    self.assertEqual(len(device.installs), int(stage == "during_install"))
+                    self.assertFalse(device.stopped)
+                    self.assertFalse(device.cleaned)
+                    self.assertEqual(device.captures, [])
+                    self.assertEqual(device.private_files[update.BACKUP_FILE], ORIGINAL_PREFERENCES)
+                    self.assertEqual(device.private_files[update.BACKUP_APP_OP], b"default")
+                    self.assertEqual(device.preferences, CAPTURE_PROFILE)
+                    self.assertEqual(device.overlay_changes, [])
+                    self.assert_originals_unchanged()
+
+    def test_guided_capture_cannot_open_middor_with_an_unfinished_backup(self):
+        device = FakeDevice(overlay_mode="allow")
+        device.private_dirs.add(update.BACKUP_DIR)
+        screenshots = update.ScreenshotSet(device, self.staging)
+        with self.assertRaisesRegex(update.CaptureError, "unfinished Middor screenshot backup"):
+            update.guided_capture(device, screenshots)
+        self.assertIsNone(device.scene)
+        self.assertFalse(device.stopped)
+        self.assertFalse(device.cleaned)
+        self.assertEqual(device.captures, [])
+
+    def test_main_can_install_middor_when_no_app_data_exists_yet(self):
+        device = FakeDevice(preferences=None, overlay_mode="default", middor_installed=False)
+        run_as = device.run_as
+
+        def run_as_installed(*args, **kwargs):
+            self.assertTrue(device.middor_installed, "run-as must wait until Middor is installed")
+            return run_as(*args, **kwargs)
+
+        with (
+            patch.object(update.sys, "argv", ["update-screenshots.py"]),
+            patch.object(update, "adb_path", return_value="adb"),
+            patch.object(update, "run_adb", return_value=b"List of devices attached\nemulator-5554\tdevice\n"),
+            patch.object(update, "Device", return_value=device),
+            patch.object(device, "run_as", side_effect=run_as_installed),
+            patch.object(update.subprocess, "run") as build,
+            patch.object(update, "ROOT", self.root),
+            patch.object(update, "OUTPUT", self.output),
+            patch.object(update, "APK", self.root / "app-debug.apk"),
+        ):
+            self.assertEqual(update.main(), 0)
+            build.assert_called_once()
+        self.assertTrue(device.middor_installed)
+        self.assertEqual(len(device.installs), 1)
+        self.assertEqual(len(device.captures), len(update.SCREENSHOTS))
+        self.assertTrue(device.cleaned)
+        self.assert_preferences_restored(device)
 
     def test_restore_only_never_builds_installs_or_captures(self):
         device = FakeDevice(preferences=None, overlay_mode="allow")

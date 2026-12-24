@@ -62,7 +62,9 @@
     <string name="settings_corner_bottom_left">Bottom left</string>
     <string name="settings_menu_position_draggable">Draggable</string>
     <string name="settings_touch_mode_info">Remapped: interact with the mirrored image using
-        transformed touch coordinates. Gestures replay after you lift your fingers.\n\nBlocked:
+        transformed touch coordinates. Gestures replay after you lift your fingers. A new gesture can
+        interrupt replay. Gestures are not replayed while the captured app is hidden or only fills
+        part of the display.\n\nBlocked:
         display the mirrored image without interacting with the underlying app.\n\nPass-through:
         interact with the underlying app using native touches at their physical positions, which may
         not match the mirrored image.\n\nRemapped and Pass-through require Middor Touch in Accessibility.

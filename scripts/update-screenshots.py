@@ -124,23 +124,29 @@ class Device:
     def shell(self, *args):
         return self.run("shell", *args).decode(errors="replace").strip()
 
+    def current_user(self):
+        user_id = self.shell("am", "get-current-user")
+        if not user_id.isdigit():
+            raise CaptureError("Could not identify the current Android user.")
+        if self.user_id is not None and user_id != self.user_id:
+            raise CaptureError(
+                "The Android user changed during capture. Switch back to the original user before retrying."
+            )
+        self.user_id = user_id
+        return user_id
+
     def run_as(self, *args, input_data=None):
-        if self.user_id is None:
-            user_id = self.shell("am", "get-current-user")
-            if not user_id.isdigit():
-                raise CaptureError("Could not identify the current Android user.")
-            self.user_id = user_id
         # Quote for Android's remote shell, not the host shell. Disable the PTY for binary data.
-        command = shlex.join(("run-as", PACKAGE, "--user", self.user_id, *args))
+        command = shlex.join(("run-as", PACKAGE, "--user", self.current_user(), *args))
         return self.run("shell", "-T", "-e", "none", command, input_data=input_data)
 
     def launch(self, *args):
-        output = self.shell("am", "start", "-W", *args)
+        output = self.shell("am", "start", "-W", "--user", self.current_user(), *args)
         if "Status: ok" not in output:
             raise CaptureError(f"Could not launch activity: {output}")
 
     def stop_middor(self):
-        self.shell("am", "force-stop", "--user", "current", PACKAGE)
+        self.shell("am", "force-stop", "--user", self.current_user(), PACKAGE)
 
     def is_emulator(self):
         return self.serial.startswith("emulator-") or any(
@@ -258,6 +264,21 @@ def private_exists(device, path):
     return result == b"yes"
 
 
+def require_no_capture_backup(device):
+    if private_exists(device, BACKUP_DIR):
+        raise CaptureError(
+            "An unfinished Middor screenshot backup exists. Use --restore-only when no capture is running."
+        )
+
+
+def check_installed_capture_backup(device):
+    # Reinstalling an installed APK can stop the app. Check before building or
+    # installing so an interrupted or still-running capture is not disturbed.
+    packages = device.shell("pm", "list", "packages", "--user", device.current_user(), PACKAGE)
+    if f"package:{PACKAGE}" in packages.splitlines():
+        require_no_capture_backup(device)
+
+
 def write_private_file(device, temporary, destination, data):
     device.run_as("sh", "-c", f"cat > {shlex.quote(temporary)}", input_data=data)
     # Read back the raw bytes before making the new file visible to DataStore.
@@ -286,13 +307,13 @@ def parse_overlay_appop(output):
 
 def overlay_appop(device):
     return parse_overlay_appop(
-        device.shell("appops", "get", "--user", "current", PACKAGE, OVERLAY_OP)
+        device.shell("appops", "get", "--user", device.current_user(), PACKAGE, OVERLAY_OP)
     )
 
 
 def set_overlay_appop(device, mode):
     # Change only Middor's package app-op, not the UID or any other permission.
-    device.shell("appops", "set", "--user", "current", PACKAGE, OVERLAY_OP, mode)
+    device.shell("appops", "set", "--user", device.current_user(), PACKAGE, OVERLAY_OP, mode)
     package_mode, uid_mode = overlay_appop(device)
     if package_mode != mode:
         raise CaptureError(f"Could not set Middor's overlay permission to {mode}.")
@@ -347,6 +368,7 @@ def restore_capture_setup(device):
 @contextmanager
 def capture_setup(device):
     """Install a known screenshot profile while keeping the original preferences on the device."""
+    require_no_capture_backup(device)
     original_op, uid_mode = overlay_appop(device)
     if uid_mode not in (None, "default", "allow"):
         raise CaptureError("Middor has a UID-level overlay restriction. Grant Overlay or use --guided.")
@@ -359,10 +381,7 @@ def capture_setup(device):
 
     # Reserve a backup directory before moving any user data. Never overwrite another capture's backup.
     device.run_as("mkdir", "-p", PREFERENCES_DIR)
-    if private_exists(device, BACKUP_DIR):
-        raise CaptureError(
-            "An unfinished Middor screenshot backup exists. Use --restore-only when no capture is running."
-        )
+    require_no_capture_backup(device)
     device.run_as("mkdir", BACKUP_DIR)
     capture_failed = False
     try:
@@ -396,6 +415,20 @@ def capture_setup(device):
             else:
                 # Do not publish a new screenshot set if temporary setup could not be undone.
                 raise CaptureError(message) from error
+
+
+@contextmanager
+def cleanup_after_capture(device):
+    # Only enter this context after the capture has been allowed to start.
+    try:
+        yield
+    finally:
+        try:
+            device.cleanup()
+        except (CaptureError, OSError, subprocess.TimeoutExpired) as error:
+            print(
+                f"Warning: could not stop Middor or clean up the device: {error}", file=sys.stderr
+            )
 
 
 def png_size(data):
@@ -526,7 +559,7 @@ def wait_for_mirror(device, pid, clock, timeout=30):
 
 def automatic_capture(device, screenshots):
     # Apply the same profile before launching Middor, not by locating individual Settings controls.
-    with capture_setup(device):
+    with capture_setup(device), cleanup_after_capture(device):
         clock = open_clock(device)
         device.launch("-n", MAIN_ACTIVITY)
         wait_for_ui(device, PACKAGE, START_BUTTON)
@@ -563,24 +596,27 @@ def automatic_capture(device, screenshots):
 
 
 def guided_capture(device, screenshots):
-    device.launch("-n", MAIN_ACTIVITY)
-    steps = (
-        (LANDING, "Open Clock's Stopwatch tab, enable horizontal flip and grant Middor's required permissions, then return to the landing screen."),
-        (CONSENT, "Tap Start Mirror Display Overlay and select single-app sharing. Leave the consent dialog open."),
-        (PICKER, "Continue to Android's app picker. Keep Clock visible without selecting it yet."),
-        (MIRROR, "Choose Clock on its Stopwatch screen. Wait for the flipped image and Middor menu icon."),
-        (SETTINGS, "Close the mirror, return to Middor and open Settings at the top of the page."),
-        (HELP, "Return to the landing screen and open Help at the top of the page."),
-    )
-    for name, instruction in steps:
-        print(f"\n{name}: {instruction}", flush=True)
-        while True:
-            answer = input("Press Enter when the screen is ready, or q to cancel: ").strip().lower()
-            if answer == "q":
-                raise CaptureError("Screenshot capture cancelled.")
-            if not answer:
-                break
-        screenshots.capture(name)
+    require_no_capture_backup(device)
+    with cleanup_after_capture(device):
+        device.stop_middor()
+        device.launch("-n", MAIN_ACTIVITY)
+        steps = (
+            (LANDING, "Open Clock's Stopwatch tab, enable horizontal flip and grant Middor's required permissions, then return to the landing screen."),
+            (CONSENT, "Tap Start Mirror Display Overlay and select single-app sharing. Leave the consent dialog open."),
+            (PICKER, "Continue to Android's app picker. Keep Clock visible without selecting it yet."),
+            (MIRROR, "Choose Clock on its Stopwatch screen. Wait for the flipped image and Middor menu icon."),
+            (SETTINGS, "Close the mirror, return to Middor and open Settings at the top of the page."),
+            (HELP, "Return to the landing screen and open Help at the top of the page."),
+        )
+        for name, instruction in steps:
+            print(f"\n{name}: {instruction}", flush=True)
+            while True:
+                answer = input("Press Enter when the screen is ready, or q to cancel: ").strip().lower()
+                if answer == "q":
+                    raise CaptureError("Screenshot capture cancelled.")
+                if not answer:
+                    break
+            screenshots.capture(name)
 
 
 def main():
@@ -623,28 +659,23 @@ def main():
                 print("No interrupted screenshot capture to restore.")
             return 0
 
+        check_installed_capture_backup(device)
         print(f"Building Middor for screenshot capture on {serial}", flush=True)
         wrapper = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
         subprocess.run([str(wrapper), ":app:assembleDebug"], cwd=ROOT, check=True)
+        # A backup may have appeared while Gradle was building the APK.
+        check_installed_capture_backup(device)
         device.run("install", "-r", str(APK), timeout=180)
-        try:
-            with tempfile.TemporaryDirectory(
-                prefix=".middor-screenshots-", dir=OUTPUT.parent
-            ) as staging:
-                screenshots = ScreenshotSet(device, Path(staging))
-                if args.guided:
-                    device.stop_middor()
-                    guided_capture(device, screenshots)
-                else:
-                    automatic_capture(device, screenshots)
-                screenshots.publish(OUTPUT)
-        finally:
-            try:
-                device.cleanup()
-            except (CaptureError, OSError, subprocess.TimeoutExpired) as error:
-                print(
-                    f"Warning: could not stop Middor or clean up the device: {error}", file=sys.stderr
-                )
+        require_no_capture_backup(device)
+        with tempfile.TemporaryDirectory(
+            prefix=".middor-screenshots-", dir=OUTPUT.parent
+        ) as staging:
+            screenshots = ScreenshotSet(device, Path(staging))
+            if args.guided:
+                guided_capture(device, screenshots)
+            else:
+                automatic_capture(device, screenshots)
+            screenshots.publish(OUTPUT)
         print(f"Updated all {len(SCREENSHOTS)} screenshots in {OUTPUT.relative_to(ROOT)}")
         return 0
     except (CaptureError, OSError, subprocess.SubprocessError, EOFError) as error:
