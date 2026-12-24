@@ -1,0 +1,11 @@
+## Changes
+
+- feat: option to keep screen on while mirroring
+- feat: Remapped, Blocked and Pass-through touch modes
+    - overlay permission only needed in Blocked mode
+- feat: floating menu to flip, rotate or close the mirror
+    - draggable with a saved position or fixed corner
+- fix: reliably load, save and reset preferences
+- fix: start on launch and cancel countdowns when leaving the landing screen
+- fix: prevent restarting when stopping via notification
+- fix: validate numeric settings
