@@ -1,65 +1,174 @@
 name: Release APK
 
+permissions:
+  contents: read
+
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  # Reuse the same checks on the exact commit selected for release.
+  verify:
+    name: Required tests
+    uses: ./.github/workflows/tests.yaml
+
+  build:
+    name: Build release and debug APKs
+    needs: verify
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/checkout@v7
         with:
-          distribution: temurin
+          persist-credentials: false
+
+      - name: Setup JetBrains JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: jetbrains
           java-version: 21
-          cache: gradle
-
-      - name: Prepare keystore
-        run: |
-          # Decode keystore
-          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 --decode > app/keystore.jks
-
-      - name: Build release and debug APKs
-        run: sh gradlew assembleRelease assembleDebug --stacktrace
+          java-package: jdk
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Configure Gradle dependency cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: enhanced
+          cache-read-only: true
+
+      # Only this step receives release signing secrets. Remove the keystore
+      # even when Gradle fails and do not save signing configuration in a cache.
+      - name: Build signed release and debug APKs
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-
-      - name: Add Versioned Release APK Alias and Version Code Changelog
         run: |
-          # Read the release version for the additional APK filename.
-          VERSION_NAME="$(jq -r ".elements[0].versionName" "app/build/outputs/apk/release/output-metadata.json")"
-          echo "Version name: $VERSION_NAME" >> "$GITHUB_STEP_SUMMARY"
-          echo '```json' >> "$GITHUB_STEP_SUMMARY"
-          cat "app/build/outputs/apk/release/output-metadata.json" >> "$GITHUB_STEP_SUMMARY"
-          echo >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          for name in RELEASE_KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "Missing release signing secret: $name" >&2
+              exit 1
+            fi
+          done
+          umask 077
+          trap 'rm -f app/keystore.jks' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > app/keystore.jks
+          test -s app/keystore.jks
+          unset RELEASE_KEYSTORE_BASE64
+          ./gradlew :app:assembleRelease :app:assembleDebug -PrequireReleaseSigning=true \
+            --no-configuration-cache --no-build-cache --stacktrace --warning-mode=all
+
+      - name: Verify the built APKs and R8 mapping
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK not configured}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          test -s app/build/outputs/apk/release/app-release.apk
+          test -s app/build/outputs/apk/release/output-metadata.json
+          test -s app/build/outputs/mapping/release/mapping.txt
+          "$APKSIGNER" verify --verbose app/build/outputs/apk/release/app-release.apk
+          "$APKSIGNER" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Store release mapping for crash diagnostics
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Store release APK for publication
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-apk
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/output-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Store debug APK for publication
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create draft release
+    needs: [verify, build]
+    # Manual runs on branches can exercise signing without publishing a release.
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download built release APK
+        uses: actions/download-artifact@v8
+        with:
+          name: release-apk
+          path: app/build/outputs/apk/release/
+
+      - name: Download built debug APK
+        uses: actions/download-artifact@v8
+        with:
+          name: debug-apk
+          path: app/build/outputs/apk/debug/
+
+      - name: Create versioned release APK alias and select changelog
+        id: release_metadata
+        run: |
+          METADATA=app/build/outputs/apk/release/output-metadata.json
+          jq -e '.variantName == "release" and (.elements | length) == 1 and .elements[0].outputFile == "app-release.apk"' "$METADATA" > /dev/null
+          VERSION_NAME="$(jq -er '.elements[0].versionName | select(type == "string")' "$METADATA")"
+          VERSION_CODE="$(jq -er '.elements[0].versionCode | select(type == "number" and . > 0 and . == floor)' "$METADATA")"
+          if [[ ! "$VERSION_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+            echo "Invalid APK version name" >&2
+            exit 1
+          fi
+          printf 'Version name: %s\n' "$VERSION_NAME" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '```json'
+            cat "$METADATA"
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          test -s app/build/outputs/apk/release/app-release.apk
+          test -s app/build/outputs/apk/debug/app-debug.apk
           cp app/build/outputs/apk/release/app-release.apk \
             "app/build/outputs/apk/release/middor_v$VERSION_NAME.apk"
+          printf 'version_name=%s\nversion_code=%s\n' "$VERSION_NAME" "$VERSION_CODE" >> "$GITHUB_OUTPUT"
 
-          # Get version code from output-metadata.json
-          VERSION_CODE=$(jq -r ".elements[0].versionCode" app/build/outputs/apk/release/output-metadata.json 2>/dev/null || echo "0")
-          echo "VERSION_CODE=$VERSION_CODE" >> $GITHUB_ENV
-
-          # Ensure changelog exists
-          if [[ ! -f "metadata/en-US/changelogs/${VERSION_CODE}.txt" ]]; then
+          CHANGELOG="metadata/en-US/changelogs/$VERSION_CODE.txt"
+          if [[ ! -f "$CHANGELOG" ]]; then
             echo "Changelog not found for version $VERSION_CODE, creating empty file."
-            touch metadata/en-US/changelogs/${VERSION_CODE}.txt
+            touch "$CHANGELOG"
           fi
 
       - name: Create Draft GitHub Release
-        id: create_release
         uses: ncipollo/release-action@v1
         with:
           tag: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
-          bodyFile: metadata/en-US/changelogs/${{ env.VERSION_CODE }}.txt
-          artifacts: app/build/outputs/apk/release/*.apk,app/build/outputs/apk/debug/*.apk
+          bodyFile: metadata/en-US/changelogs/${{ steps.release_metadata.outputs.version_code }}.txt
+          artifacts: app/build/outputs/apk/release/app-release.apk,app/build/outputs/apk/release/middor_v${{ steps.release_metadata.outputs.version_name }}.apk,app/build/outputs/apk/debug/app-debug.apk
+          artifactErrorsFailBuild: true
           draft: true

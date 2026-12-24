@@ -1,0 +1,113 @@
+name: Tests
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - main
+    # Skip expensive Android checks for metadata-only changes on main and PRs.
+    paths: &android_paths
+      - 'app/**'
+      - 'gradle/**'
+      - 'scripts/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/tests.yaml'
+      - '.github/workflows/release.yaml'
+  pull_request:
+    paths: *android_paths
+  workflow_dispatch:
+  # Release verification must run on the selected commit regardless of changed paths.
+  workflow_call:
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  android:
+    name: Android and script tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run Python script tests
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
+      - name: Setup JetBrains JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: jetbrains
+          java-version: 21
+          java-package: jdk
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Configure Gradle build cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: enhanced
+          cache-read-only: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
+      # Robolectric downloads Android runtimes outside Gradle's dependency cache.
+      - name: Restore Robolectric Android runtimes
+        id: robolectric-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ci/prefetch_robolectric.py', 'gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Prefetch and verify Robolectric Android runtimes
+        run: python3 scripts/ci/prefetch_robolectric.py
+
+      # Cache only verified downloads, before any test assertion can fail.
+      - name: Save verified Robolectric Android runtimes
+        if: >-
+          steps.robolectric-cache.outputs.cache-hit != 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
+
+      - name: Run Android unit tests and lint
+        run: >-
+          ./gradlew :app:testDebugUnitTest :app:lint :app:lintRelease
+          --build-cache --profile --stacktrace --warning-mode=all --continue
+
+      # The release job builds and verifies the real signed APK on tags.
+      # On branches, exercise the same shrinker without a production keystore.
+      - name: Build debug and optimised unsigned release
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleRelease :app:bundleRelease \
+            --build-cache --stacktrace --warning-mode=all
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s app/build/outputs/bundle/release/app-release.aab
+          test -s app/build/outputs/mapping/release/mapping.txt
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-test-results
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-*
+            build/reports/profile/
+          if-no-files-found: ignore
